@@ -2,85 +2,103 @@ package lab
 
 import (
 	"bytes"
+	"context"
+	"errors"
 	"fmt"
+	"io"
 	"time"
+
+	"pennylog"
 )
 
-// Prices, us-east-1.
+// Prices in dollars, us-east-1.
 const (
-	DollarsPerByte = 0.50 / (1 << 30) // CloudWatch Logs standard ingestion
-	DollarsPerUs   = 2.9e-11          // one Lambda vCPU for one microsecond
-	// ByteUs is how many microseconds of vCPU one ingested byte pays for.
-	ByteUs = DollarsPerByte / DollarsPerUs
+	CloudWatchByte = 0.50 / (1 << 30) // standard log ingestion
+	DatadogByte    = 0.10 / (1 << 30) // ingestion
+	DatadogEvent   = 1.70 / 1e6       // indexing, 15 days, annual plan
+	VCPUMicro      = 2.9e-11          // one Lambda vCPU for one microsecond
 )
 
-// Sink receives the lines of one stream and returns the events written.
-type Sink interface {
-	Line(line []byte, plain bool)
-	Flush()
-	Close() [][]byte // events without trailing newline
-}
-
-// Method builds one Sink per stream and knows how to undo it.
-type Method struct {
-	Name   string
-	New    func(lambda bool) Sink
-	Decode func(events [][]byte) ([][]byte, error)
+// Mode is one configuration of the library.
+type Mode struct {
+	Name  string
+	Opts  *pennylog.Options // nil: lines as they are
+	Quiet bool
 }
 
 // Result is one measured cell.
 type Result struct {
-	Method, Workload    string
-	RawBytes, RawEvents int
-	Bytes, Events       int
-	CPU                 time.Duration
-	Err                 error // gate failure
+	Mode, Workload string
+	In, Out        int // bytes without newlines
+	LinesIn        int
+	Events         int
+	CPU            time.Duration
+	Stats          pennylog.Stats
+	Err            error // gate failure
 }
 
-// Cost in dollars with k extra bytes charged per event.
-func (r *Result) Cost(k int) float64 {
-	return float64(r.Bytes+k*r.Events)*DollarsPerByte + float64(r.CPU.Nanoseconds())/1e3*DollarsPerUs
+func (r *Result) cpu() float64 { return float64(r.CPU.Nanoseconds()) / 1e3 * VCPUMicro }
+
+// CloudWatch is the share of the CloudWatch ingestion price saved, CPU
+// counted, with k extra bytes billed per event.
+func (r *Result) CloudWatch(k int) float64 {
+	return 1 - (float64(r.Out+k*r.Events)*CloudWatchByte+r.cpu())/(float64(r.In+k*r.LinesIn)*CloudWatchByte)
 }
 
-// RawCost is the price of sending every line as is.
-func (r *Result) RawCost(k int) float64 {
-	return float64(r.RawBytes+k*r.RawEvents) * DollarsPerByte
+// Datadog is the share of Datadog ingestion plus indexing saved, CPU counted.
+func (r *Result) Datadog() float64 {
+	cost := func(b, e int) float64 { return float64(b)*DatadogByte + float64(e)*DatadogEvent }
+	return 1 - (cost(r.Out, r.Events)+r.cpu())/cost(r.In, r.LinesIn)
 }
 
-// Saving is the share of the raw price that is gone, CPU included.
-func (r *Result) Saving(k int) float64 { return 1 - r.Cost(k)/r.RawCost(k) }
+type capture struct {
+	keep   bool
+	events [][]byte
+	n, b   int
+}
 
-// Run measures m on w and applies the gate. The CPU figure is the fastest
-// of reps runs and covers everything the sink does.
-func Run(m *Method, w *Workload, reps int) *Result {
-	res := &Result{Method: m.Name, Workload: w.Name}
-	for rep := 0; rep < reps; rep++ {
+func (c *capture) Write(p []byte) (int, error) {
+	c.n++
+	c.b += len(p) - 1
+	if c.keep {
+		c.events = append(c.events, bytes.Clone(p[:len(p)-1]))
+	}
+	return len(p), nil
+}
+
+var errFail = errors.New("failed")
+
+// Run measures m on w and applies the gate to the first pass. CPU is the
+// fastest of reps passes and covers parsing, grouping and writing, but not
+// the encoding of the original lines.
+func Run(m *Mode, w *Workload, reps int) *Result {
+	res := &Result{Mode: m.Name, Workload: w.Name}
+	res.In, res.LinesIn = w.Size()
+	res.In -= res.LinesIn
+	if m.Opts == nil {
+		res.Out, res.Events = res.In, res.LinesIn
+		return res
+	}
+	o := *m.Opts
+	o.GroupBy = w.GroupBy
+	if w.Lambda {
+		o.MaxBytes = 200 << 10
+	}
+	for rep := range reps {
 		var spent time.Duration
-		bytesOut, events, rawB, rawE := 0, 0, 0, 0
+		var st pennylog.Stats
+		n, b := 0, 0
 		for _, s := range w.Streams {
-			sink := m.New(w.Lambda)
+			c := &capture{keep: rep == 0}
 			t0 := time.Now()
-			for _, op := range s {
-				if op.Line == nil {
-					sink.Flush()
-				} else {
-					sink.Line(op.Line, op.Plain)
-				}
-			}
-			evs := sink.Close()
+			lw := play(c, &o, s)
 			spent += time.Since(t0)
-			for _, e := range evs {
-				bytesOut += len(e)
-			}
-			events += len(evs)
-			for _, op := range s {
-				if op.Line != nil {
-					rawB += len(op.Line)
-					rawE++
-				}
-			}
+			x := lw.Stats()
+			st.LinesDropped += x.LinesDropped
+			st.LinesIn += x.LinesIn
+			n, b = n+c.n, b+c.b
 			if rep == 0 {
-				if err := gate(m, s, evs); err != nil {
+				if err := Gate(m, &o, s, c.events, x); err != nil {
 					res.Err = err
 					return res
 				}
@@ -89,46 +107,34 @@ func Run(m *Method, w *Workload, reps int) *Result {
 		if rep == 0 || spent < res.CPU {
 			res.CPU = spent
 		}
-		res.Bytes, res.Events, res.RawBytes, res.RawEvents = bytesOut, events, rawB, rawE
+		res.Out, res.Events, res.Stats = b, n, st
 	}
 	return res
 }
 
-// gate checks that every line comes back byte for byte in order, that every
-// WARN and ERROR line is an event of its own, and that nothing grew.
-func gate(m *Method, s Stream, evs [][]byte) error {
-	got, err := m.Decode(evs)
-	if err != nil {
-		return fmt.Errorf("decode: %w", err)
-	}
-	i, raw, out, e := 0, 0, 0, 0
+func play(out io.Writer, o *pennylog.Options, s Stream) *pennylog.Writer {
+	w := pennylog.New(out, o)
+	reqs := map[int]*pennylog.Request{}
+	var buf []byte
 	for _, op := range s {
-		if op.Line == nil {
-			continue
-		}
-		if i >= len(got) || !bytes.Equal(got[i], op.Line) {
-			return fmt.Errorf("line %d not recovered", i)
-		}
-		i++
-		raw += len(op.Line)
-		if op.Plain {
-			for e < len(evs) && !bytes.Equal(evs[e], op.Line) {
-				e++
+		buf = append(append(buf[:0], op.Line...), '\n')
+		switch {
+		case op.Req == 0:
+			w.Write(buf)
+		case op.Line == nil:
+			if r := reqs[op.Req]; r != nil {
+				r.End(nil)
+				delete(reqs, op.Req)
 			}
-			if e == len(evs) {
-				return fmt.Errorf("line %d is WARN or above but not plain", i-1)
+		default:
+			r := reqs[op.Req]
+			if r == nil {
+				_, r = w.Request(context.Background(), fmt.Sprint(op.Req))
+				reqs[op.Req] = r
 			}
-			e++
+			r.Write(buf)
 		}
 	}
-	if i != len(got) {
-		return fmt.Errorf("%d extra lines", len(got)-i)
-	}
-	for _, ev := range evs {
-		out += len(ev)
-	}
-	if out > raw {
-		return fmt.Errorf("output %d larger than input %d", out, raw)
-	}
-	return nil
+	w.Close()
+	return w
 }

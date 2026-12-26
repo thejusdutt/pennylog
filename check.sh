@@ -8,5 +8,6 @@ run vet go vet ./...
 run race go test -race ./...
 run gate go run ./internal/lab/cmd/lab -brief
 [ -d lambdatest ] && run lambda sh -c 'cd lambdatest && go vet ./... && go test -race ./...'
+run fuzz go test . -run XXX -fuzz FuzzLines -fuzztime 5s
 wait
 [ ! -e "$t/failed" ] && echo ok

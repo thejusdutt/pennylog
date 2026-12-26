@@ -13,3 +13,9 @@ that does not help is removed; see `SELF.md`.
 4. **Predict a number and a duration before a round; record the miss.**
 5. **`./check.sh` passes before every commit.** Vet, race tests and the lab
    gate run side by side.
+6. **A gate gets mutation tests before its pass is believed.** Each promise is
+   broken on purpose and the gate must object.
+   Target: a gate that passes because it does not look.
+7. **Reread new concurrent or stateful code once, asking "what if this is
+   called from inside itself, twice, or never", before the first run.**
+   Target: bugs that a workload replay cannot reach.

@@ -15,15 +15,18 @@ import (
 	"math/rand"
 	"os"
 	"path/filepath"
+	"regexp"
 	"sort"
 	"strings"
 	"time"
 )
 
-// Op is one step of a stream: a log line, or a flush when Line is nil.
+// Op is one step of a stream: a log line, or the end of request Req when
+// Line is nil.
 type Op struct {
 	Line  []byte // without newline
 	Plain bool   // WARN and above
+	Req   int    // 0 means unknown
 }
 
 // Stream is what one Lambda sandbox or one container writes.
@@ -33,7 +36,8 @@ type Stream []Op
 type Workload struct {
 	Name      string
 	Synthetic bool
-	Lambda    bool // flush ops mark the end of invocations
+	Lambda    bool     // one request at a time
+	GroupBy   []string // how to group lines whose request is unknown
 	Streams   []Stream
 }
 
@@ -57,11 +61,20 @@ type clocked struct {
 	buf bytes.Buffer
 	h   slog.Handler
 	out Stream
+	req int
 }
 
 func newClocked(rng *rand.Rand, start time.Time) *clocked {
 	c := &clocked{rng: rng, now: start}
-	c.h = slog.NewJSONHandler(&c.buf, &slog.HandlerOptions{Level: slog.LevelDebug})
+	c.h = slog.NewJSONHandler(&c.buf, &slog.HandlerOptions{Level: slog.LevelDebug, ReplaceAttr: func(_ []string, a slog.Attr) slog.Attr {
+		switch a.Key {
+		case slog.TimeKey:
+			a.Key = "timestamp"
+		case slog.MessageKey:
+			a.Key = "message"
+		}
+		return a
+	}})
 	return c
 }
 
@@ -74,11 +87,11 @@ func (c *clocked) log(level slog.Level, msg string, args ...any) {
 	r.Add(args...)
 	c.h.Handle(context.Background(), r)
 	line := bytes.TrimSuffix(c.buf.Bytes(), []byte("\n"))
-	c.out = append(c.out, Op{Line: bytes.Clone(line), Plain: level >= slog.LevelWarn})
+	c.out = append(c.out, Op{Line: bytes.Clone(line), Plain: level >= slog.LevelWarn, Req: c.req})
 	c.buf.Reset()
 }
 
-func (c *clocked) flush() { c.out = append(c.out, Op{}) }
+func (c *clocked) end() { c.out = append(c.out, Op{Req: c.req}) }
 
 func uuid(r *rand.Rand) string {
 	b := make([]byte, 16)
@@ -122,6 +135,7 @@ func LambdaAPI(name string, seed int64, sandboxes, calls int) *Workload {
 		r := rand.New(rand.NewSource(seed + int64(s)))
 		c := newClocked(r, epoch.Add(time.Duration(r.Intn(3600))*time.Second+time.Duration(r.Intn(1e9))))
 		for i := 0; i < calls; i++ {
+			c.req = i + 1
 			id, user := uuid(r), 10000+int(r.ExpFloat64()*4000)
 			path, method := paths[r.Intn(len(paths))], methods[r.Intn(len(methods))]
 			ri := slog.String("request_id", id)
@@ -148,7 +162,7 @@ func LambdaAPI(name string, seed int64, sandboxes, calls int) *Workload {
 				c.tick(time.Millisecond)
 			}
 			c.log(slog.LevelInfo, "request completed", ri, "status", status, "bytes", 200+r.Intn(4000), "duration_ms", ms(r, 25))
-			c.flush()
+			c.end()
 			c.tick(1500 * time.Millisecond)
 		}
 		w.Streams = append(w.Streams, c.out)
@@ -163,6 +177,7 @@ func LambdaPayload(seed int64, sandboxes, calls int) *Workload {
 		r := rand.New(rand.NewSource(seed + int64(s)))
 		c := newClocked(r, epoch.Add(time.Duration(r.Intn(3600))*time.Second+time.Duration(r.Intn(1e9))))
 		for i := 0; i < calls; i++ {
+			c.req = i + 1
 			id, path, method := uuid(r), paths[r.Intn(len(paths))], methods[r.Intn(len(methods))]
 			ip := fmt.Sprintf("%d.%d.%d.%d", 1+r.Intn(220), r.Intn(256), r.Intn(256), r.Intn(256))
 			ua, cc := agents[r.Intn(len(agents))], countries[r.Intn(len(countries))]
@@ -195,7 +210,7 @@ func LambdaPayload(seed int64, sandboxes, calls int) *Workload {
 			}
 			resp, _ := json.Marshal(map[string]any{"order_id": uuid(r), "status": "accepted", "total": float64(r.Intn(90000)) / 100})
 			c.log(slog.LevelInfo, "response", "request_id", id, "status", 201, "body", string(resp), "duration_ms", ms(r, 30))
-			c.flush()
+			c.end()
 			c.tick(2 * time.Second)
 		}
 		w.Streams = append(w.Streams, c.out)
@@ -203,31 +218,28 @@ func LambdaPayload(seed int64, sandboxes, calls int) *Workload {
 	return w
 }
 
-// Container interleaves many concurrent requests in one stream and flushes
-// every 2 s of simulated time.
+// Container interleaves about a dozen concurrent requests in one stream.
 func Container(seed int64, containers, lines int) *Workload {
 	w := &Workload{Name: "container", Synthetic: true}
 	type req struct {
 		id, trace string
 		user      int
-		step      int
+		step, n   int
 	}
 	for s := 0; s < containers; s++ {
 		r := rand.New(rand.NewSource(seed + int64(s)))
 		c := newClocked(r, epoch.Add(time.Duration(r.Intn(1e9))))
 		var live []*req
-		last := c.now
+		seq := 0
 		for i := 0; i < lines; i++ {
 			c.tick(8 * time.Millisecond)
-			if c.now.Sub(last) > 2*time.Second {
-				c.flush()
-				last = c.now
-			}
-			if len(live) < 12 || r.Intn(4) == 0 {
-				live = append(live, &req{id: uuid(r), trace: hexs(r, 16), user: 10000 + int(r.ExpFloat64()*4000)})
+			for len(live) < 12 {
+				seq++
+				live = append(live, &req{n: seq, id: uuid(r), trace: hexs(r, 16), user: 10000 + int(r.ExpFloat64()*4000)})
 			}
 			k := r.Intn(len(live))
 			q := live[k]
+			c.req = q.n
 			a := []any{"service", "checkout", "pod", fmt.Sprintf("checkout-7d9f8b6c5-%d", s), "request_id", q.id, "trace_id", q.trace}
 			q.step++
 			switch q.step {
@@ -243,22 +255,24 @@ func Container(seed int64, containers, lines int) *Workload {
 				}
 			default:
 				c.log(slog.LevelInfo, "http request finished", append(a, "status", 200, "bytes", r.Intn(9000), "duration_ms", ms(r, 40))...)
+				c.end()
 				live = append(live[:k], live[k+1:]...)
 			}
 		}
-		c.flush()
+		for _, q := range live {
+			c.req = q.n
+			c.end()
+		}
 		w.Streams = append(w.Streams, c.out)
 	}
 	return w
 }
 
-// fromLines builds a container-style workload from real lines, flushing
-// every n lines.
-func fromLines(name string, rd io.Reader, n int, plain func([]byte) bool) (*Workload, error) {
-	w := &Workload{Name: name, Streams: make([]Stream, 1)}
+// readLines splits rd into lines and keeps any \r.
+func readLines(rd io.Reader) (out [][]byte, err error) {
 	sc := bufio.NewScanner(rd)
 	sc.Buffer(nil, 16<<20)
-	sc.Split(func(d []byte, eof bool) (int, []byte, error) { // keep \r
+	sc.Split(func(d []byte, eof bool) (int, []byte, error) {
 		if i := bytes.IndexByte(d, '\n'); i >= 0 {
 			return i + 1, d[:i], nil
 		}
@@ -267,18 +281,23 @@ func fromLines(name string, rd io.Reader, n int, plain func([]byte) bool) (*Work
 		}
 		return 0, nil, nil
 	})
-	for i := 1; sc.Scan(); i++ {
-		l := append([]byte{}, sc.Bytes()...)
-		w.Streams[0] = append(w.Streams[0], Op{Line: l, Plain: plain(l)})
-		if i%n == 0 {
-			w.Streams[0] = append(w.Streams[0], Op{})
-		}
+	for sc.Scan() {
+		out = append(out, bytes.Clone(sc.Bytes()))
 	}
-	return w, sc.Err()
+	return out, sc.Err()
 }
 
-// GoTest is real `go test -json` output from 15 standard library packages.
-func GoTest(dir string, plain func([]byte) bool) (*Workload, error) {
+func fromLines(name string, lines [][]byte) *Workload {
+	w := &Workload{Name: name, Streams: make([]Stream, 1)}
+	for _, l := range lines {
+		w.Streams[0] = append(w.Streams[0], Op{Line: l, Plain: PlainLine(l)})
+	}
+	return w
+}
+
+// GoTest is real `go test -json` output from 15 standard library packages,
+// grouped by test name.
+func GoTest(dir string) (*Workload, error) {
 	f, err := os.Open(filepath.Join(dir, "gotest.jsonl.gz"))
 	if err != nil {
 		return nil, err
@@ -288,12 +307,18 @@ func GoTest(dir string, plain func([]byte) bool) (*Workload, error) {
 	if err != nil {
 		return nil, err
 	}
-	return fromLines("go-test-json", z, 100, plain)
+	ls, err := readLines(z)
+	w := fromLines("go-test-json", ls)
+	w.GroupBy = []string{"Test", "Package"}
+	return w, err
 }
 
 // Loghub loads the public 2k-line samples of real system logs
-// (github.com/logpai/loghub). They are fetched, never shipped.
-func Loghub(dir string, plain func([]byte) bool) ([]*Workload, error) {
+// (github.com/logpai/loghub). They are fetched, never shipped. All 16 are
+// plain text, which pennylog passes through. Three of them carry a request,
+// block or session id; for those a second workload holds the same lines
+// re-encoded as JSON by the lab.
+func Loghub(dir string) ([]*Workload, error) {
 	files, _ := filepath.Glob(filepath.Join(dir, "*", "*_2k.log"))
 	sort.Strings(files)
 	var out []*Workload
@@ -302,21 +327,57 @@ func Loghub(dir string, plain func([]byte) bool) ([]*Workload, error) {
 		if err != nil {
 			return nil, err
 		}
-		w, err := fromLines("loghub-"+strings.TrimSuffix(filepath.Base(p), "_2k.log"), f, 50, plain)
+		ls, err := readLines(f)
 		f.Close()
 		if err != nil {
 			return nil, err
 		}
-		out = append(out, w)
+		name := strings.TrimSuffix(filepath.Base(p), "_2k.log")
+		out = append(out, fromLines("loghub-"+name, ls))
+		if re := jsonable[name]; re != nil {
+			var js [][]byte
+			for _, l := range ls {
+				m := re.FindSubmatch(l)
+				if m == nil {
+					continue
+				}
+				var b bytes.Buffer
+				b.WriteByte('{')
+				for i, n := range re.SubexpNames() {
+					if n == "" {
+						continue
+					}
+					if b.Len() > 1 {
+						b.WriteByte(',')
+					}
+					v := string(m[i])
+					if n == "timestamp" {
+						v = strings.Replace(v, " ", "T", 1) + "Z"
+					}
+					q, _ := json.Marshal(v)
+					fmt.Fprintf(&b, "%q:%s", n, q)
+				}
+				b.WriteByte('}')
+				js = append(js, b.Bytes())
+			}
+			w := fromLines("loghub-"+name+"-as-json", js)
+			w.GroupBy = []string{"request_id", "block_id", "session"}
+			out = append(out, w)
+		}
 	}
 	return out, nil
+}
+
+var jsonable = map[string]*regexp.Regexp{
+	"OpenStack": regexp.MustCompile(`^(?P<file>\S+) (?P<timestamp>\S+ \S+) (?P<pid>\d+) (?P<level>\w+) (?P<logger>\S+) \[(?P<request_id>\S+) ?(?P<ctx>[^\]]*)\] (?P<message>.*?)\r?$`),
+	"Zookeeper": regexp.MustCompile(`^(?P<timestamp>\d\S+ [0-9:]+),\d+ - (?P<level>\w+) +\[(?P<session>[^\]]*\]?[^\]]*)\] - (?P<message>.*?)\r?$`),
+	"HDFS":      regexp.MustCompile(`^(?P<date>\d+ \d+) (?P<pid>\d+) (?P<level>\w+) (?P<logger>\S+): (?P<message>.*?(?P<block_id>blk_-?\d+).*?)\r?$`),
 }
 
 // Synthetic returns the generated workloads.
 func Synthetic() []*Workload {
 	return []*Workload{
 		LambdaAPI("lambda-api", 1, 10, 300),
-		LambdaAPI("lambda-api-cold", 1000, 200, 5),
 		LambdaPayload(2, 4, 250),
 		Container(3, 2, 10000),
 	}
