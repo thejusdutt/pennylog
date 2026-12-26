@@ -43,7 +43,7 @@ type tokens struct {
 	tfmt  [16][nFmt]counter
 	tzero [nFmt][2]counter
 	tsign [nFmt][2]counter
-	tlen  [nFmt][2][64]counter
+	tlen  [16][2][64]counter
 
 	ids   [nID]id
 	order [nID]uint8 // most recent first
@@ -68,6 +68,8 @@ func (t *tokens) init() {
 	for i := range t.tzero {
 		fill(t.tzero[i][:])
 		fill(t.tsign[i][:])
+	}
+	for i := range t.tlen {
 		fill(t.tlen[i][0][:])
 		fill(t.tlen[i][1][:])
 	}
@@ -79,6 +81,11 @@ func (t *tokens) init() {
 	for i := range t.inib {
 		for j := range t.inib[i] {
 			fill(t.inib[i][j][:])
+			if j >= 8 && j != 12 && j != 16 { // random until shown otherwise
+				for k := range t.inib[i][j] {
+					t.inib[i][j][k] = cInit | 60
+				}
+			}
 		}
 	}
 	t.inited = true
@@ -130,6 +137,14 @@ func unitOf(f int) int64 {
 	return 1e9
 }
 
+// lenClass groups formats that share a unit.
+func lenClass(f int) int {
+	if f < 44 {
+		return f % 11
+	}
+	return min(f-33, 15)
+}
+
 // stamp codes one timestamp and returns its value and format.
 func (m *Model) stamp(v int64, f int) (int64, int) {
 	t := &m.tk
@@ -147,7 +162,7 @@ func (m *Model) stamp(v int64, f int) (int64, int) {
 		d = -d
 	}
 	n := bits.Len64(uint64(d))
-	n = m.tree(n&63, 6, t.tlen[f][fr][:], 120)
+	n = m.tree(n&63, 6, t.tlen[lenClass(f)][fr][:], 120)
 	if n > 0 {
 		d = int64(m.rawBits(uint64(d), n-1) | 1<<uint(n-1))
 	} else {

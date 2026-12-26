@@ -87,8 +87,10 @@ func packed(name string, f func() framer) *Method {
 }
 
 func body(ev []byte) []byte {
-	i := bytes.Index(ev, []byte(`"z":"`))
-	return ev[i+5 : len(ev)-2]
+	if i := bytes.Index(ev, []byte(`"z":"`)); i > 0 {
+		return ev[i+5 : len(ev)-2]
+	}
+	return ev[bytes.IndexByte(ev, ' ')+1 : len(ev)-2]
 }
 
 // longHead is the header from the first sketch of the format.
@@ -201,8 +203,8 @@ func (g *mix) head(raw []byte) []byte {
 	if !g.short {
 		return longHead(g.i, g.d, raw)
 	}
-	h := append([]byte(`{"pl":"k3v9x2abc-`), strconv.Itoa(g.i)...)
-	return append(h, `","z":"`...)
+	h := append([]byte(`{"pl":"k3v9x2ab-`), strconv.Itoa(g.i)...)
+	return append(h, ' ')
 }
 
 func (g *mix) learn() {

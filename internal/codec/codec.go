@@ -17,6 +17,9 @@ import (
 	"errors"
 	"hash/crc32"
 	"math/bits"
+	"os"
+	"strconv"
+	"strings"
 
 	"pennylog/internal/rc"
 )
@@ -32,11 +35,23 @@ const (
 	nIn     = nLit + 1
 	litBits = 16 // log2 of counters per literal model
 	hBits   = 15 // log2 of hash table entries
-	flBits  = 12
-	nFlag   = 4
+	nFlag   = 5
 	fIn     = nFlag + 1
 	stMax   = 2047
 )
+
+// K: sweep knobs, temporary.
+var K = [16]int{3, 250, 4, 250, 250, 40, 30, 14}
+var flBits = 14
+
+func init() {
+	for i, f := range strings.Split(os.Getenv("K"), ",") {
+		if f != "" {
+			K[i], _ = strconv.Atoi(f)
+		}
+	}
+	flBits = K[7]
+}
 
 var (
 	// ErrCorrupt reports a frame that fails its checksum: damaged, or
@@ -111,7 +126,6 @@ type slot [16]counter // [0] is the context check
 
 // small is the state cheap enough to copy for every frame.
 type small struct {
-	flag   [2][nFlag][1 << flBits]counter
 	fw     [2][64][fIn]int32
 	end    [16]counter
 	useTok counter
@@ -137,6 +151,11 @@ type htUndo struct {
 	old  int32
 }
 
+type flagUndo struct {
+	i   uint32
+	old counter
+}
+
 type slotUndo struct {
 	t, i uint32
 	old  slot
@@ -146,6 +165,8 @@ type slotUndo struct {
 type Model struct {
 	small
 	lit    [nLit][]slot
+	flag   []counter
+	fu     []flagUndo
 	mark   [nLit][]uint32 // epoch of the last journal entry per slot
 	epoch  uint32
 	ht     [2][]int32
@@ -177,15 +198,14 @@ func New() *Model {
 	for i := range m.ht {
 		m.ht[i] = make([]int32, 1<<hBits)
 	}
-	for s := range m.flag {
-		for i := range m.flag[s] {
-			for j := range m.flag[s][i] {
-				m.flag[s][i][j] = cInit
-			}
-		}
+	m.flag = make([]counter, 2*nFlag<<flBits)
+	for i := range m.flag {
+		m.flag[i] = cInit
+	}
+	for s := range m.fw {
 		for i := range m.fw[s] {
 			for j := range m.fw[s][i] {
-				m.fw[s][i][j] = 65536 * 4 / 10
+				m.fw[s][i][j] = 65536 * int32(K[5]) / 100
 			}
 		}
 	}
@@ -199,7 +219,7 @@ func New() *Model {
 	}
 	for i := range m.lw {
 		for j := range m.lw[i] {
-			m.lw[i][j] = 65536 * 3 / 10
+			m.lw[i][j] = 65536 * int32(K[6]) / 100
 		}
 	}
 	m.hbuf = append(m.hbuf, '\n') // position 0 means "no match"
@@ -219,7 +239,7 @@ func (m *Model) History() int { return len(m.hbuf) }
 func (m *Model) begin() {
 	*m.saved = m.small
 	m.saveN = len(m.hbuf)
-	m.hu, m.su = m.hu[:0], m.su[:0]
+	m.hu, m.su, m.fu = m.hu[:0], m.su[:0], m.fu[:0]
 	m.epoch++
 }
 
@@ -227,6 +247,10 @@ func (m *Model) rollback() {
 	for i := len(m.hu) - 1; i >= 0; i-- {
 		u := &m.hu[i]
 		m.ht[u.t][u.h] = u.old
+	}
+	for i := len(m.fu) - 1; i >= 0; i-- {
+		u := &m.fu[i]
+		m.flag[u.i] = u.old
 	}
 	for i := range m.su {
 		u := &m.su[i]
@@ -352,26 +376,30 @@ func (m *Model) guess(s int, e byte, hit int) int {
 	ml := uint32(bits.Len32(m.mlen[s]))
 	ms := m.miss[s]
 	x1 := uint32(byte(m.hist))
+	ee := uint32(e)
 	var ix [nFlag]uint32
-	ix[0] = (min(ml, 7)<<5 | ms&31) & (1<<flBits - 1)
-	ix[1] = hash(uint32(e)|ms&3<<8, m.field) >> (32 - flBits)
-	ix[2] = hash(uint32(e)|x1<<8|min(ml, 4)<<16, 7) >> (32 - flBits)
+	ix[0] = min(ml, 7)<<5 | ms&31
+	ix[1] = hash(ee|ms&3<<8, m.field) >> (32 - flBits)
+	ix[2] = hash(ee|x1<<8|min(ml, 4)<<16, 7) >> (32 - flBits)
 	ix[3] = hash(m.field+min(m.pos, 40), ms&7) >> (32 - flBits)
+	ix[4] = hash(ee|uint32(m.hist&0xffffff)<<8, 9) >> (32 - flBits)
 	var x [fIn]int32
-	f := &m.flag[s]
 	for i := range ix {
-		x[i] = f[i][ix[i]].st()
+		ix[i] += uint32(s*nFlag+i) << flBits
+		x[i] = m.flag[ix[i]].st()
 	}
 	x[nFlag] = 256
 	w := &m.fw[s][min(ml, 7)<<3|ms&7]
 	p := squash(dot(w, &x))
 	hit = m.c.Bit(hit, p)
-	err := (int32(hit)<<16 - int32(p)) * 3
+	err := (int32(hit)<<16 - int32(p)) * int32(K[0])
 	for i := range w {
 		w[i] += (x[i]*(err>>6) + 1<<11) >> 12
 	}
 	for i := range ix {
-		f[i][ix[i]].update(hit, 250)
+		c := &m.flag[ix[i]]
+		m.fu = append(m.fu, flagUndo{ix[i], *c})
+		c.update(hit, uint32(K[1]))
 	}
 	return hit
 }
@@ -428,14 +456,14 @@ func (m *Model) literal(sym byte, e0 byte) byte {
 		}
 		p := squash(int32(s >> 16))
 		bit := m.c.Bit(int(sym>>uint(b))&1, p)
-		err := (int32(bit)<<16 - int32(p)) * 4
+		err := (int32(bit)<<16 - int32(p)) * int32(K[2])
 		for i := range w {
 			w[i] += (x[i]*(err>>6) + 1<<11) >> 12
 		}
 		for i := range sl {
-			sl[i][nib].update(bit, 250)
+			sl[i][nib].update(bit, uint32(K[3]))
 		}
-		m.order[c0].update(bit, 250)
+		m.order[c0].update(bit, uint32(K[4]))
 		c0 = c0<<1 | uint32(bit)
 		nib = nib<<1 | uint32(bit)
 	}
@@ -625,9 +653,9 @@ func (m *Model) prime(p []byte) {
 	m.first = len(m.hbuf)
 }
 
-const crcLen = 3
+const crcLen = 2
 
-func sum(b []byte) uint32 { return crc32.ChecksumIEEE(b) & 0xffffff }
+func sum(b []byte) uint32 { return crc32.ChecksumIEEE(b) & 0xffff }
 
 // Encode appends the compressed form of raw, which must end in a newline.
 // prime is text both sides know, such as the frame header. The result has
@@ -638,7 +666,7 @@ func (m *Model) Encode(dst, raw, prime []byte) ([]byte, bool) {
 	}
 	start := len(dst)
 	s := sum(raw)
-	dst = append(dst, byte(s), byte(s>>8), byte(s>>16))
+	dst = append(dst, byte(s), byte(s>>8))
 	m.begin()
 	m.prime(prime)
 	m.c.Encode(dst)
@@ -659,7 +687,7 @@ func (m *Model) Decode(src, prime []byte) ([]byte, error) {
 	if len(src) < crcLen {
 		return nil, ErrCorrupt
 	}
-	want := uint32(src[0]) | uint32(src[1])<<8 | uint32(src[2])<<16
+	want := uint32(src[0]) | uint32(src[1])<<8
 	m.begin()
 	m.prime(prime)
 	m.c.Decode(src[crcLen:])
@@ -682,7 +710,7 @@ func (m *Model) Commit() {
 		m.rollback()
 	}
 	m.saveN = len(m.hbuf)
-	m.hu, m.su = m.hu[:0], m.su[:0]
+	m.hu, m.su, m.fu = m.hu[:0], m.su[:0], m.fu[:0]
 }
 
 // Discard drops the last Encode or Decode.
