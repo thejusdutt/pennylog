@@ -3,7 +3,6 @@
 package main
 
 import (
-	"bufio"
 	"errors"
 	"flag"
 	"fmt"
@@ -13,6 +12,7 @@ import (
 	"os/signal"
 	"strings"
 	"syscall"
+	"time"
 
 	"pennylog"
 )
@@ -92,15 +92,19 @@ func runCmd(args []string, out io.Writer) (int, error) {
 	w := pennylog.New(out, o)
 	cmd := exec.Command(fs.Arg(0), fs.Args()[1:]...)
 	cmd.Stdin, cmd.Stderr = os.Stdin, os.Stderr
-	p, err := cmd.StdoutPipe()
+	p, child, err := os.Pipe()
 	if err != nil {
 		return 1, err
 	}
+	defer p.Close()
+	cmd.Stdout = child
 	// As a container's main process this must pass signals on and stay until
 	// the child is gone, or the last lines are lost.
 	sig := make(chan os.Signal, 8)
 	signal.Notify(sig, syscall.SIGTERM, syscall.SIGINT, syscall.SIGHUP, syscall.SIGQUIT, syscall.SIGUSR1, syscall.SIGUSR2)
-	if err := cmd.Start(); err != nil {
+	err = cmd.Start()
+	child.Close()
+	if err != nil {
 		return 127, err
 	}
 	go func() {
@@ -108,8 +112,22 @@ func runCmd(args []string, out io.Writer) (int, error) {
 			cmd.Process.Signal(s)
 		}
 	}()
-	_, cerr := io.Copy(w, bufio.NewReaderSize(p, 64<<10))
+	k := &keepGoing{w: w}
+	copied := make(chan struct{})
+	go func() {
+		io.Copy(k, p)
+		close(copied)
+	}()
 	err = cmd.Wait()
+	select {
+	case <-copied:
+	case <-time.After(time.Second):
+		// A background process still has our pipe. The command is done, so
+		// stop here; Close below ends the stream.
+		p.SetReadDeadline(time.Now())
+		<-copied
+	}
+	cerr := k.err
 	if e := w.Close(); cerr == nil {
 		cerr = e
 	}
@@ -124,4 +142,18 @@ func runCmd(args []string, out io.Writer) (int, error) {
 		err = cerr
 	}
 	return 0, err
+}
+
+// keepGoing remembers the first write error but goes on reading, so that a
+// full disk or closed output never blocks the child.
+type keepGoing struct {
+	w   io.Writer
+	err error
+}
+
+func (k *keepGoing) Write(b []byte) (int, error) {
+	if _, err := k.w.Write(b); err != nil && k.err == nil {
+		k.err = err
+	}
+	return len(b), nil
 }

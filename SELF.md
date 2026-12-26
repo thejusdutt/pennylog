@@ -71,3 +71,12 @@ Codec work, without written predictions, so nothing here can be scored.
 - Took: 0 min (predicted 6)
 - Bugs: 4, all missed by the lab, the fuzzer, the race detector and the fake Runtime API test
 - Method: New rule 8: list the lifecycle states (init, running, overlapping, frozen, killed) and write one failing test per state before calling a component done. Target: bugs that replayed workloads cannot reach
+
+### 6. Lifecycle of run and of a plain server
+
+- Plan: Apply rule 8 to run (child killed, background grandchild keeps the pipe open, output fails, unfinished last line) and to a server (kill -9, request never ended)
+- Predicted: 2 of 6 states show bugs, 6 min
+- Actual: 2 of 6 states had bugs: run hung for as long as a background grandchild lived, and blocked the child when its own output failed
+- Took: 1 min (predicted 6)
+- Bugs: 2, both found by the new tests before any use
+- Method: Rule 8 kept: 6 bugs in two rounds that every earlier check had missed

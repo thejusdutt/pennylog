@@ -73,3 +73,50 @@ func TestRunForwardsSignals(t *testing.T) {
 		t.Fatal(out.String())
 	}
 }
+
+func TestRunChildStates(t *testing.T) {
+	line := `echo '{"request_id":"abc","message":"held"}'; `
+	for _, c := range []struct {
+		name, script string
+		code         int
+		want         string
+	}{
+		{"killed", line + `kill -9 $$`, 137, "held"},
+		{"grandchild keeps stdout", line + `sleep 30 & exit 4`, 4, "held"},
+		{"unfinished line", `printf 'no newline'`, 0, "no newline"},
+	} {
+		var out bytes.Buffer
+		start := time.Now()
+		code, _ := runCmd([]string{"--", "sh", "-c", c.script}, &out)
+		if code != c.code || !strings.Contains(out.String(), c.want) {
+			t.Errorf("%s: code %d, output %q", c.name, code, out.String())
+		}
+		if time.Since(start) > 5*time.Second {
+			t.Errorf("%s: took %v", c.name, time.Since(start))
+		}
+	}
+}
+
+type full struct{}
+
+func (full) Write([]byte) (int, error) { return 0, syscall.ENOSPC }
+
+// The child must not block when our output fails.
+func TestRunOutputFails(t *testing.T) {
+	done := make(chan int)
+	go func() {
+		code, err := runCmd([]string{"--", "sh", "-c", `i=0; while [ $i -lt 20000 ]; do echo "line $i"; i=$((i+1)); done; exit 7`}, full{})
+		if err == nil {
+			t.Error("error lost")
+		}
+		done <- code
+	}()
+	select {
+	case code := <-done:
+		if code != 7 {
+			t.Error(code)
+		}
+	case <-time.After(10 * time.Second):
+		t.Fatal("child blocked")
+	}
+}
