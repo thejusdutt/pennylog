@@ -2,10 +2,12 @@
 package httplog
 
 import (
+	"bufio"
 	"context"
 	"crypto/rand"
 	"encoding/hex"
 	"errors"
+	"net"
 	"net/http"
 
 	"github.com/thejusdutt/pennylog"
@@ -65,6 +67,11 @@ func (s *status) Write(b []byte) (int, error) {
 
 // Flush keeps handlers that assert http.Flusher working.
 func (s *status) Flush() { http.NewResponseController(s.ResponseWriter).Flush() }
+
+// Hijack keeps handlers that assert http.Hijacker working, such as WebSockets.
+func (s *status) Hijack() (net.Conn, *bufio.ReadWriter, error) {
+	return http.NewResponseController(s.ResponseWriter).Hijack()
+}
 
 // Unwrap lets http.ResponseController reach the original writer.
 func (s *status) Unwrap() http.ResponseWriter { return s.ResponseWriter }
