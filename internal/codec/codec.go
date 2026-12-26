@@ -130,6 +130,7 @@ type small struct {
 	end    [16]counter
 	useTok counter
 	runs   [256]counter
+	nib    [256]counter // is the high nibble as predicted
 	noRun  bool         // the last run flag failed; go byte by byte to the miss
 	order  [256]counter // order-0 bits
 	lw     [8 * 16][nIn]int32
@@ -216,7 +217,7 @@ func New() *Model {
 	m.tk.init()
 	m.useTok = cInit
 	for i := range m.runs {
-		m.runs[i] = cInit
+		m.runs[i], m.nib[i] = cInit, cInit
 	}
 	for i := range m.end {
 		m.end[i] = cInit
@@ -443,43 +444,59 @@ func (m *Model) literal(sym byte, e0 byte) byte {
 	cx[4] = hash(m.field, min(m.pos, 60)<<8|4)
 	cx[5] = hash(m.field, uint32(h&0xff)<<8|5)
 	cx[6] = hash(uint32(e0), uint32(m.class)<<8|6)
-	var sl [nLit]*slot
-	for i := range cx {
-		sl[i] = m.slotFor(i, cx[i])
-	}
+	// Most misses swap a digit for a digit, so ask first whether the high
+	// half is as predicted; if so only the low half is left to code.
+	hi := uint32(e0 >> 4)
+	same := &m.nib[(uint32(m.class)<<4|hi)&255]
 	c0 := uint32(1)
-	nib := uint32(1)
-	var x [nIn]int32
-	for b := 7; b >= 0; b-- {
-		if b == 3 {
-			for i := range cx {
-				sl[i] = m.slotFor(i, hash(cx[i], c0))
-			}
-			nib = 1
-		}
-		for i := range sl {
-			x[i] = sl[i][nib].st()
-		}
-		x[nLit] = m.order[c0].st()
-		w := &m.lw[int(m.class)<<3|b]
-		s := int64(0)
-		for i := range w {
-			s += int64(w[i]) * int64(x[i])
-		}
-		p := squash(int32(s >> 16))
-		bit := m.c.Bit(int(sym>>uint(b))&1, p)
-		err := (int32(bit)<<16 - int32(p)) * int32(K[2])
-		for i := range w {
-			w[i] += (x[i]*(err>>6) + 1<<11) >> 12
-		}
-		for i := range sl {
-			sl[i][nib].update(bit, uint32(K[3]))
-		}
-		m.order[c0].update(bit, uint32(K[4]))
-		c0 = c0<<1 | uint32(bit)
-		nib = nib<<1 | uint32(bit)
+	b := 7
+	if m.bit(b2i(uint32(sym>>4) == hi), same, 250) != 0 {
+		c0 = 16 | hi
+		b = 3
 	}
-	return byte(c0)
+	var sl [nLit]*slot
+	var x [nIn]int32
+	for {
+		nib := uint32(1)
+		for i := range cx {
+			h := cx[i]
+			if b == 3 {
+				h = hash(h, c0)
+			}
+			sl[i] = m.slotFor(i, h)
+		}
+		for {
+			for i := range sl {
+				x[i] = sl[i][nib].st()
+			}
+			o := &m.order[c0]
+			x[nLit] = o.st()
+			w := &m.lw[(int(m.class)<<3|b)&127]
+			s := int64(0)
+			for i := range w {
+				s += int64(w[i]) * int64(x[i])
+			}
+			p := squash(int32(s >> 16))
+			bit := m.c.Bit(int(sym>>uint(b))&1, p)
+			err := (int32(bit)<<16 - int32(p)) * int32(K[2]) >> 6
+			for i := range w {
+				w[i] += (x[i]*err + 1<<11) >> 12
+			}
+			for i := range sl {
+				sl[i][nib].update(bit, 250)
+			}
+			o.update(bit, 250)
+			c0 = c0<<1 | uint32(bit)
+			nib = (nib<<1 | uint32(bit)) & 15
+			b--
+			if b == 3 || b < 0 {
+				break
+			}
+		}
+		if b < 0 {
+			return byte(c0)
+		}
+	}
 }
 
 func (m *Model) step(s int, hit bool) {
