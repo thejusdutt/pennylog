@@ -439,8 +439,9 @@ func parseTime(b []byte, now int64) (v int64, f, n int) {
 			}
 			f += nd
 			n = k
-		} else if len(b) == 19 || !dig(b[19]) {
-			// Inside a stream of trimmed nanoseconds this is a whole second.
+		}
+		if v == 0 { // zero means "no time" to the caller
+			return 0, 0, 0
 		}
 		return v, f, n
 	}
@@ -456,7 +457,7 @@ func parseTime(b []byte, now int64) (v int64, f, n int) {
 		}
 		if ok1 && ok2 && ok3 && mo > 0 && y >= 1970 && y < 2200 && d >= 1 {
 			dn := days(y, mo, d)
-			if y2, m2, d2 := civil(dn); y2 == y && m2 == mo && d2 == d {
+			if y2, m2, d2 := civil(dn); y2 == y && m2 == mo && d2 == d && dn*86400+s != 0 {
 				return (dn*86400 + s) * 1e9, fmtCLF, 20
 			}
 		}

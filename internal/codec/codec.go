@@ -41,7 +41,7 @@ const (
 )
 
 // K: sweep knobs, temporary.
-var K = [16]int{3, 250, 4, 250, 250, 40, 30, 14}
+var K = [16]int{10, 250, 14, 250, 250, 40, 30, 14, 16, 8, 32}
 var flBits = 14
 
 func init() {
@@ -129,6 +129,8 @@ type small struct {
 	fw     [2][64][fIn]int32
 	end    [16]counter
 	useTok counter
+	runs   [256]counter
+	noRun  bool         // the last run flag failed; go byte by byte to the miss
 	order  [256]counter // order-0 bits
 	lw     [8 * 16][nIn]int32
 
@@ -178,8 +180,10 @@ type Model struct {
 	hu    []htUndo
 	su    []slotUndo
 
-	c   rc.Coder
-	out []byte
+	c    rc.Coder
+	out  []byte
+	text []byte
+	vals []tokVal
 }
 
 // New returns a model that has seen only the built-in seed.
@@ -211,6 +215,9 @@ func New() *Model {
 	}
 	m.tk.init()
 	m.useTok = cInit
+	for i := range m.runs {
+		m.runs[i] = cInit
+	}
 	for i := range m.end {
 		m.end[i] = cInit
 	}
@@ -308,6 +315,11 @@ func (m *Model) push(c byte) {
 	n := int32(len(m.hbuf)) // index the old context only now, after lookups
 	m.insert(0, m.h0(), n)
 	m.insert(1, m.h1(), n)
+	m.advance(c)
+}
+
+// advance is push without indexing, for text that is already indexed.
+func (m *Model) advance(c byte) {
 	m.hbuf = append(m.hbuf, c)
 	m.hist = m.hist<<8 | uint64(c)
 	cl := classT[c]
@@ -476,6 +488,7 @@ func (m *Model) step(s int, hit bool) {
 		m.miss[s] <<= 1
 	} else {
 		m.mlen[s] = 0
+		m.noRun = false
 		m.miss[s] = m.miss[s]<<1 | 1
 	}
 	m.ptr[s]++
@@ -546,7 +559,7 @@ func (m *Model) endBit(line, bit int) int {
 }
 
 // token looks for a timestamp or id at raw[i], which must start a word.
-func (m *Model) token(raw []byte, i int) (kind int, v int64, f int, e id, n int) {
+func token(raw []byte, i int, now int64) (t tokVal, n int) {
 	c := raw[i]
 	if hexv(c) < 0 {
 		return
@@ -557,45 +570,123 @@ func (m *Model) token(raw []byte, i int) (kind int, v int64, f int, e id, n int)
 		}
 	}
 	if dig(c) && len(raw)-i >= 10 {
-		if v, f, n = parseTime(raw[i:], m.tk.clock); n > 0 {
-			return markTime, v, f, e, n
+		if t.v, t.f, n = parseTime(raw[i:], now); n > 0 {
+			return
 		}
 	}
-	if e, v, n = parseID(raw[i:], m.tk.clock); n > 0 {
-		if n == 8 {
-			return markTime, v, fmtHex8, e, n
-		}
-		return markID, 0, 0, e, n
+	if t.e, t.v, n = parseID(raw[i:], now); n == 8 {
+		t.f = fmtHex8
 	}
 	return
 }
 
-// raw is newline-terminated lines.
-func (m *Model) encodeBody(raw []byte) {
-	line := 0
-	tok := bytes.IndexByte(raw, markTime) < 0 && bytes.IndexByte(raw, markID) < 0
-	m.bit(b2i(tok), &m.useTok, 250)
+type tokVal struct {
+	v int64
+	f int
+	e id
+}
+
+// tokenize splits raw into text with markers and the marked values.
+func (m *Model) tokenize(raw []byte) {
+	m.text, m.vals = m.text[:0], m.vals[:0]
+	now := m.tk.clock
+	word := false // previous byte is a letter or digit
 	for i := 0; i < len(raw); {
 		c := raw[i]
-		if tok {
-			if kind, v, f, e, n := m.token(raw, i); kind != 0 {
-				m.code(byte(kind))
-				if kind == markTime {
-					m.stamp(v, f)
+		cl := classT[c]
+		if !word && cl >= 1 && cl <= 3 {
+			if t, n := token(raw, i, now); n > 0 {
+				k := byte(markTime)
+				if t.v == 0 {
+					k = markID
 				} else {
-					m.idTok(&e)
+					now = t.v
 				}
+				m.text = append(m.text, k)
+				m.vals = append(m.vals, t)
 				i += n
+				word = true
 				continue
 			}
 		}
+		word = cl >= 1 && cl <= 3
+		m.text = append(m.text, c)
+		i++
+	}
+}
+
+// raw is newline-terminated lines.
+func (m *Model) encodeBody(raw []byte) {
+	line, nv := 0, 0
+	tok := bytes.IndexByte(raw, markTime) < 0 && bytes.IndexByte(raw, markID) < 0
+	m.bit(b2i(tok), &m.useTok, 250)
+	text := raw
+	if tok {
+		m.tokenize(raw)
+		text = m.text
+	}
+	for i := 0; i < len(text); {
+		if r := m.runLen(); r > 0 {
+			hit := i+r <= len(text) && string(text[i:i+r]) == string(m.hbuf[m.ptr[0]:m.ptr[0]+r])
+			if m.runBit(b2i(hit), r) != 0 {
+				i += r
+				continue
+			}
+		}
+		c := text[i]
 		i++
 		m.code(c)
-		if c == '\n' {
-			m.endBit(line, b2i(i == len(raw)))
+		switch {
+		case c == '\n':
+			m.endBit(line, b2i(i == len(text)))
 			line++
+		case tok && c == markTime:
+			m.stamp(m.vals[nv].v, m.vals[nv].f)
+			nv++
+		case tok && c == markID:
+			m.idTok(&m.vals[nv].e)
+			nv++
 		}
 	}
+}
+
+// runLen returns how many bytes one run flag would cover here: a stretch
+// the aligned pointer is sure about, free of newlines and markers.
+func (m *Model) runLen() int {
+	if m.noRun || m.mlen[0] < uint32(K[8]) {
+		return 0
+	}
+	a := m.ptr[0]
+	end := min(a+K[10], len(m.hbuf))
+	r := 0
+	for a+r < end {
+		if c := m.hbuf[a+r]; c == '\n' || c == markTime || c == markID {
+			break
+		}
+		r++
+	}
+	if r < K[9] {
+		return 0
+	}
+	return r
+}
+
+// runBit codes the flag for a run of r bytes and, if set, takes them.
+func (m *Model) runBit(hit, r int) int {
+	c := &m.runs[hash(m.field, uint32(m.hbuf[m.ptr[0]]))>>24]
+	if m.bit(hit, c, 120) == 0 {
+		m.noRun = true
+		return 0
+	}
+	a := m.ptr[0]
+	for i := 0; i < r; i++ {
+		m.advance(m.hbuf[a+i])
+	}
+	m.ptr[0] = a + r
+	m.mlen[0] += uint32(r)
+	m.miss[0] = 0
+	m.ptr[1], m.mlen[1] = 0, 0
+	return 1
 }
 
 func (m *Model) decodeBody(limit int) error {
@@ -603,6 +694,16 @@ func (m *Model) decodeBody(limit int) error {
 	m.out = m.out[:0]
 	tok := m.bit(0, &m.useTok, 250) != 0
 	for {
+		if r := m.runLen(); r > 0 {
+			n := len(m.hbuf)
+			if m.runBit(0, r) != 0 {
+				m.out = append(m.out, m.hbuf[n:]...)
+				if len(m.out) >= limit {
+					return errSize
+				}
+				continue
+			}
+		}
 		c := m.code(0)
 		switch {
 		case tok && c == markTime:
@@ -633,15 +734,17 @@ func (m *Model) decodeBody(limit int) error {
 func (m *Model) prime(p []byte) {
 	m.tk.fresh = true
 	m.tk.prev = 0
-	for i := 0; i < len(p); {
-		if kind, _, _, e, n := m.token(p, i); kind == markID {
-			m.push(markID)
-			m.touch(m.addID(e))
-			i += n
-			continue
+	m.tokenize(p)
+	nv := 0
+	for _, c := range m.text {
+		m.push(c)
+		switch c {
+		case markID:
+			m.touch(m.addID(m.vals[nv].e))
+			nv++
+		case markTime:
+			nv++
 		}
-		m.push(p[i])
-		i++
 	}
 	if len(p) > 0 {
 		m.push('\n')
@@ -650,6 +753,7 @@ func (m *Model) prime(p []byte) {
 	m.hist, m.norm, m.field, m.tok, m.pos, m.run, m.class = '\n', 0, 0, 0, 0, false, 12
 	m.ptr = [2]int{m.first, 0}
 	m.mlen, m.miss = [2]uint32{8, 0}, [2]uint32{}
+	m.noRun = false
 	m.first = len(m.hbuf)
 }
 
