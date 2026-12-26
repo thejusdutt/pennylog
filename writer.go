@@ -223,8 +223,13 @@ func (r *Request) Write(p []byte) (int, error) {
 	return len(p), r.w.takeErr()
 }
 
+// maxPart limits an unfinished line. A program that writes no line ends, such
+// as a progress bar, would otherwise fill the memory.
+const maxPart = 16 << 20
+
 // Write takes newline-terminated log lines from any logger. An unfinished
-// last line is held until the rest arrives or Close.
+// last line is held until the rest arrives or Close, or until it reaches
+// 16 MB.
 func (w *Writer) Write(p []byte) (int, error) {
 	w.mu.Lock()
 	defer w.mu.Unlock()
@@ -232,6 +237,10 @@ func (w *Writer) Write(p []byte) (int, error) {
 		i := bytes.IndexByte(q, '\n')
 		if i < 0 {
 			w.part = append(w.part, q...)
+			if len(w.part) >= maxPart {
+				w.raw(w.single(), w.part)
+				w.part = nil
+			}
 			break
 		}
 		l := q[:i]

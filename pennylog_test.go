@@ -421,6 +421,42 @@ func TestTimes(t *testing.T) {
 	}
 }
 
+// A number under "time" need not be a time. Read as one, 9999999990 followed by
+// 10000000010 gave an offset of -9e12 ms, and the first value was lost.
+func TestNumbersThatAreNotTimes(t *testing.T) {
+	for _, s := range []string{`95000000000`, `9999999990`, `9999999999999`, `9223372036854775807`, `0`, `-1773043200`, `123456789`} {
+		if v, ok := parseTime([]byte(s)); ok {
+			t.Errorf("%s read as time %d", s, v)
+		}
+	}
+	b, w, _ := setup(nil)
+	_, r := w.Request(context.Background(), "x")
+	in := `{"time":9999999990,"level":"info","request_id":"abcdefabcdef","msg":"copy"}` + "\n" +
+		`{"time":10000000010,"level":"info","request_id":"abcdefabcdef","msg":"copy"}`
+	r.Write([]byte(in + "\n"))
+	r.End(nil)
+	if got := strings.Join(b.lines(), "\n"); got != in {
+		t.Fatalf("got %s", got)
+	}
+}
+
+// A program that never ends its line must not fill the memory.
+func TestEndlessLine(t *testing.T) {
+	b := &buffer{}
+	w := New(b, nil)
+	p := bytes.Repeat([]byte("x"), 1<<20)
+	for range maxPart>>20 + 1 {
+		w.Write(p)
+	}
+	if n := len(b.lines()); n != 1 || len(w.part) != len(p) {
+		t.Fatalf("%d lines out, %d bytes held", n, len(w.part))
+	}
+	w.Close()
+	if s := w.Stats(); s.BytesOut != maxPart+1+int64(len(p))+1 {
+		t.Fatalf("%+v", s)
+	}
+}
+
 func TestPartialWritesAndClose(t *testing.T) {
 	b := &buffer{}
 	w := New(b, nil)

@@ -198,7 +198,13 @@ func parseTime(v []byte) (int64, bool) {
 	}
 	whole, frac, _ := bytes.Cut(v, []byte("."))
 	n, err := strconv.ParseInt(string(whole), 10, 64)
-	if err != nil || n < 1e9 || len(frac) > 9 {
+	if err != nil || len(frac) > 9 {
+		return 0, false
+	}
+	// Other lengths are not times but, say, a duration called "time".
+	switch len(whole) {
+	case 10, 13, 16, 19:
+	default:
 		return 0, false
 	}
 	unit := int64(1)
@@ -214,7 +220,7 @@ func parseTime(v []byte) (int64, bool) {
 		unit /= 10
 		n += int64(c-'0') * unit
 	}
-	return n, true
+	return n, n >= 1e18 && n < 7258118400e9 // 2001 to 2200; an overflow is negative
 }
 
 // levelWords maps names to slog levels. Anything unknown counts as WARN, so
