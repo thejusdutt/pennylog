@@ -52,6 +52,26 @@ func TestRun(t *testing.T) {
 	}
 }
 
+// slow takes its time over every write, like a log collector under load.
+type slow struct{ bytes.Buffer }
+
+func (s *slow) Write(b []byte) (int, error) {
+	if s.Len() == 0 {
+		time.Sleep(1500 * time.Millisecond)
+	}
+	return s.Buffer.Write(b)
+}
+
+// What the command wrote just before it ended is in the pipe while the first
+// write is still under way. It used to be dropped after a second.
+func TestRunSlowOutputLosesNothing(t *testing.T) {
+	var out slow
+	code, err := runCmd([]string{"--", "sh", "-c", `echo first; sleep 0.2; i=0; while [ $i -lt 2000 ]; do echo "line $i"; i=$((i+1)); done`}, &out)
+	if n := strings.Count(out.String(), "\n"); code != 0 || err != nil || n != 2001 {
+		t.Fatalf("exit %d, %v, %d lines of 2001", code, err, n)
+	}
+}
+
 func TestRunForwardsSignals(t *testing.T) {
 	bin := filepath.Join(t.TempDir(), "pennylog")
 	if b, err := exec.Command("go", "build", "-o", bin, ".").CombinedOutput(); err != nil {

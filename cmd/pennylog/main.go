@@ -122,10 +122,12 @@ func runCmd(args []string, out io.Writer) (int, error) {
 	select {
 	case <-copied:
 	case <-time.After(time.Second):
-		// A background process still has our pipe. The command is done, so
-		// stop here; Close below ends the stream.
+		// Either a background process still has our pipe, or our own output is
+		// slow. The command is done, so stop waiting for more, but take what is
+		// in the pipe already; Close below ends the stream.
 		p.SetReadDeadline(time.Now())
 		<-copied
+		drain(k, p)
 	}
 	cerr := k.err
 	if e := w.Close(); cerr == nil {
@@ -142,6 +144,29 @@ func runCmd(args []string, out io.Writer) (int, error) {
 		err = cerr
 	}
 	return 0, err
+}
+
+// drain copies what p holds right now, at most 1 MB, the largest a pipe gets
+// by default. It does not wait for more.
+func drain(w io.Writer, p *os.File) {
+	p.SetReadDeadline(time.Time{})
+	c, err := p.SyscallConn()
+	if err != nil {
+		return
+	}
+	b := make([]byte, 64<<10)
+	for left := 1 << 20; left > 0; {
+		n := 0
+		c.Read(func(fd uintptr) bool {
+			n, _ = syscall.Read(int(fd), b)
+			return true
+		})
+		if n <= 0 {
+			return
+		}
+		w.Write(b[:n])
+		left -= n
+	}
 }
 
 // keepGoing remembers the first write error but goes on reading, so that a
