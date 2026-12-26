@@ -276,6 +276,9 @@ var classT = func() (t [256]byte) {
 
 // push appends c to the history and moves all contexts forward.
 func (m *Model) push(c byte) {
+	n := int32(len(m.hbuf)) // index the old context only now, after lookups
+	m.insert(0, m.h0(), n)
+	m.insert(1, m.h1(), n)
 	m.hbuf = append(m.hbuf, c)
 	m.hist = m.hist<<8 | uint64(c)
 	cl := classT[c]
@@ -307,9 +310,6 @@ func (m *Model) push(c byte) {
 	case 12:
 		m.tok, m.pos, m.field = 0, 0, 0
 	}
-	n := int32(len(m.hbuf))
-	m.insert(0, m.h0(), n)
-	m.insert(1, m.h1(), n)
 }
 
 func (m *Model) h0() uint32 { // last 6 bytes
