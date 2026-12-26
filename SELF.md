@@ -110,7 +110,7 @@ six worst bugs were about lines lost or stuck, which no byte count shows.
 Round 4 was recorded as bug-free and was not. "Bugs found" is only as good as
 the search, so a round now counts as done when its lifecycle list is tested.
 
-**The largest loss** was still the codec: about 13 minutes of work out of 34 and
+**The largest loss** was still the codec: about 15 minutes of work out of 30 and
 all of its code. No rule about testing would have saved it; one question to the
 user would have.
 

@@ -82,7 +82,7 @@ func TestRunChildStates(t *testing.T) {
 		want         string
 	}{
 		{"killed", line + `kill -9 $$`, 137, "held"},
-		{"grandchild keeps stdout", line + `sleep 30 & exit 4`, 4, "held"},
+		{"grandchild keeps stdout", line + `sleep 6 2>/dev/null & exit 4`, 4, "held"},
 		{"unfinished line", `printf 'no newline'`, 0, "no newline"},
 	} {
 		var out bytes.Buffer
