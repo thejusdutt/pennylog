@@ -62,3 +62,12 @@ Codec work, without written predictions, so nothing here can be scored.
 - Took: 0 min (predicted 10)
 - Bugs: none found; predicted 2
 - Method: None. Predicted durations are far too long (see the table at the end), so the next rounds are sized from measured times, not guesses
+
+### 5. Lifecycle review
+
+- Plan: Reread writer.go and lambda.go asking what happens in the Lambda init phase, in long invocations, with nested and concurrent requests, and when the sandbox freezes; write a failing test for each suspicion first
+- Predicted: 3 of 4 suspicions are real bugs, 6 min
+- Actual: 4 of 4 suspicions were bugs: lines held in the init phase, lines held for the whole of a long invocation, wrong owner after overlapping invocations, budget notice lost at freeze
+- Took: 0 min (predicted 6)
+- Bugs: 4, all missed by the lab, the fuzzer, the race detector and the fake Runtime API test
+- Method: New rule 8: list the lifecycle states (init, running, overlapping, frozen, killed) and write one failing test per state before calling a component done. Target: bugs that replayed workloads cannot reach

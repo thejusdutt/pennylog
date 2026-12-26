@@ -91,13 +91,12 @@ type Writer struct {
 	stats  Stats
 	err    error
 
-	part   []byte // unfinished line from Write
-	cur    *Request
-	active int
-	open   map[*Request]struct{}
-	byKey  map[string]*Request
-	timer  *time.Timer
-	timed  bool // timer is running
+	part    []byte     // unfinished line from Write
+	running []*Request // Lambda invocations
+	open    map[*Request]struct{}
+	byKey   map[string]*Request
+	timer   *time.Timer
+	timed   bool // timer is running
 
 	winStart time.Time
 	winBytes int
@@ -249,8 +248,8 @@ func (w *Writer) Write(p []byte) (int, error) {
 // single returns the running Lambda invocation when there is exactly one, the
 // only case in which a line without a context can be placed for certain.
 func (w *Writer) single() *Request {
-	if w.active == 1 {
-		return w.cur
+	if len(w.running) == 1 {
+		return w.running[0]
 	}
 	return nil
 }
@@ -274,7 +273,7 @@ func (w *Writer) add(r *Request, l *line, ok bool, level slog.Level) {
 	w.stats.LinesIn++
 	w.stats.BytesIn += int64(len(l.raw)) + 1
 	plain := level >= w.o.PlainLevel.Level()
-	if r == nil && ok {
+	if r == nil && ok && (!w.lambda || len(w.running) > 0) {
 		r = w.keyed(l, plain)
 	}
 	if bytes.Contains(l.raw, emf) {
@@ -489,7 +488,7 @@ func (w *Writer) report() {
 
 // arm starts the timer that writes lines held for MaxAge.
 func (w *Writer) arm() {
-	if w.timed || w.lambda || w.closed {
+	if w.timed || w.closed {
 		return
 	}
 	w.timed = true

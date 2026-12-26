@@ -2,6 +2,7 @@ package pennylog
 
 import (
 	"context"
+	"slices"
 	"time"
 )
 
@@ -36,23 +37,22 @@ func Lambda[In, Out any](w *Writer, fn func(context.Context, In) (Out, error)) f
 
 func (w *Writer) enter(r *Request) {
 	w.mu.Lock()
-	w.active++
-	w.cur = r
+	w.running = append(w.running, r)
 	w.mu.Unlock()
 }
 
+// leave ends an invocation. After the last one the sandbox may freeze or
+// vanish, so nothing may stay behind.
 func (w *Writer) leave(r *Request) {
 	w.mu.Lock()
-	w.active--
-	if w.cur == r {
-		w.cur = nil
+	defer w.mu.Unlock()
+	if i := slices.Index(w.running, r); i >= 0 {
+		w.running = slices.Delete(w.running, i, i+1)
 	}
-	if w.cur == nil && w.active > 0 {
-		for o := range w.open {
-			w.cur = o
-		}
+	if len(w.running) == 0 {
+		w.flushAll()
+		w.report()
 	}
-	w.mu.Unlock()
 }
 
 // urgent writes everything and stops holding lines back.

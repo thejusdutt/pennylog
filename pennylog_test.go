@@ -520,3 +520,85 @@ func FuzzLines(f *testing.F) {
 		}
 	})
 }
+
+// Lines held under GroupBy must not stay behind when Lambda freezes.
+func TestLambdaKeyedLinesFlushAtEnd(t *testing.T) {
+	t.Setenv("AWS_LAMBDA_RUNTIME_API", "x")
+	b, w, _ := setup(&Options{GroupBy: []string{"job"}, MaxAge: time.Hour})
+	line := `{"job":"j1","message":"one long enough"}` + "\n"
+	fmt.Fprint(w, line) // init phase, no invocation yet
+	if len(b.lines()) != 1 {
+		t.Error("init line held back")
+	}
+	gate := make(chan bool)
+	h := Lambda(w, func(ctx context.Context, first bool) (int, error) {
+		if first {
+			<-gate
+			return 0, nil
+		}
+		fmt.Fprint(w, line+line) // two invocations running: placed by key
+		close(gate)
+		return 0, nil
+	})
+	var wg sync.WaitGroup
+	wg.Add(1)
+	go func() { defer wg.Done(); h(context.Background(), true) }()
+	for w.count() != 1 {
+		time.Sleep(time.Millisecond)
+	}
+	h(context.Background(), false)
+	wg.Wait()
+	if n := len(b.lines()); n != 2 {
+		t.Errorf("%d events after the last invocation, want 2", n)
+	}
+}
+
+func (w *Writer) count() int { w.mu.Lock(); defer w.mu.Unlock(); return len(w.running) }
+
+// A long invocation must not hide its lines for minutes.
+func TestLambdaLongInvocation(t *testing.T) {
+	t.Setenv("AWS_LAMBDA_RUNTIME_API", "x")
+	b, w, log := setup(&Options{MaxAge: 40 * time.Millisecond})
+	Lambda(w, func(context.Context, int) (int, error) {
+		log.Info("a")
+		time.Sleep(120 * time.Millisecond)
+		if len(b.lines()) != 1 {
+			t.Error("line older than MaxAge still held")
+		}
+		return 0, nil
+	})(context.Background(), 0)
+}
+
+// After overlapping invocations, a line without a context belongs to the one
+// still running, not to a request opened inside it.
+func TestLambdaNestedRequest(t *testing.T) {
+	_, w, _ := setup(nil)
+	_, a := w.Request(context.Background(), "a")
+	_, c := w.Request(context.Background(), "c")
+	w.enter(a)
+	w.enter(c)
+	for i := range 20 {
+		w.Request(context.Background(), fmt.Sprint("nested", i))
+	}
+	c.End(nil)
+	w.leave(c)
+	if w.single() != a {
+		t.Error("wrong request")
+	}
+}
+
+// The budget notice must come out before the sandbox freezes.
+func TestLambdaBudgetNotice(t *testing.T) {
+	b, w, log := setup(&Options{BytesPerMinute: 300})
+	Lambda(w, func(context.Context, int) (int, error) {
+		for i := range 50 {
+			log.WithGroup("g").Info("x", "i", i)
+			w.Flush()
+		}
+		return 0, nil
+	})(context.Background(), 0)
+	ls := b.lines()
+	if !strings.Contains(ls[len(ls)-1], "over the byte budget") {
+		t.Error(ls[len(ls)-1])
+	}
+}

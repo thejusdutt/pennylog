@@ -19,3 +19,10 @@ that does not help is removed; see `SELF.md`.
 7. **Reread new concurrent or stateful code once, asking "what if this is
    called from inside itself, twice, or never", before the first run.**
    Target: bugs that a workload replay cannot reach.
+8. **For each component list its lifecycle states (init, running, overlapping,
+   frozen, killed) and write one test per state before calling it done.**
+   Target: the four Lambda bugs of round 5, which passed the lab, the fuzzer,
+   the race detector and a run against the real runtime.
+9. **Start the round clock before writing code, not after.**
+   Target: rounds 1 to 4 logged 0 to 3 minutes because the writing was not
+   counted.
