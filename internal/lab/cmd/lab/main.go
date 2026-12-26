@@ -15,6 +15,7 @@ func main() {
 	data := flag.String("data", "internal/lab/testdata", "directory with gotest.jsonl.gz")
 	hub := flag.String("loghub", "", "checkout of github.com/logpai/loghub")
 	reps := flag.Int("reps", 1, "timing repetitions")
+	brief := flag.Bool("brief", false, "one line per method: ratios, then CPU")
 	par := flag.Int("p", 4, "cells run at once; use 1 for real CPU numbers")
 	only := flag.String("m", "", "only methods containing this text (comma separated)")
 	wl := flag.String("w", "", "only workloads containing this text")
@@ -66,6 +67,32 @@ func main() {
 		}
 	}
 	wg.Wait()
+	if *brief {
+		for _, m := range lab.Baselines() {
+			line, seen, hb, hr := "", false, 0, 0
+			var us, raw float64
+			for _, c := range cells {
+				if c.r.Method != m.Name {
+					continue
+				}
+				seen = true
+				if c.r.Err != nil {
+					fmt.Println("GATE FAILED", c.r.Workload, c.r.Err)
+				}
+				us += float64(c.r.CPU.Microseconds())
+				raw += float64(c.r.RawBytes)
+				if strings.HasPrefix(c.w.Name, "loghub") {
+					hb, hr = hb+c.r.Bytes, hr+c.r.RawBytes
+					continue
+				}
+				line += fmt.Sprintf("%s %.3f  ", c.w.Name, 100*float64(c.r.Bytes)/float64(c.r.RawBytes))
+			}
+			if seen {
+				fmt.Printf("%-24s %s loghub %.3f  us/KB %.0f\n", m.Name, line, 100*float64(hb)/float64(max(hr, 1)), us/raw*1024)
+			}
+		}
+		return
+	}
 	last := ""
 	bad := false
 	sum := map[string][2]int{}

@@ -13,6 +13,7 @@
 package codec
 
 import (
+	"bytes"
 	"errors"
 	"hash/crc32"
 	"math/bits"
@@ -110,11 +111,12 @@ type slot [16]counter // [0] is the context check
 
 // small is the state cheap enough to copy for every frame.
 type small struct {
-	flag  [2][nFlag][1 << flBits]counter
-	fw    [2][64][fIn]int32
-	end   [16]counter
-	order [256]counter // order-0 bits
-	lw    [8 * 16][nIn]int32
+	flag   [2][nFlag][1 << flBits]counter
+	fw     [2][64][fIn]int32
+	end    [16]counter
+	useTok counter
+	order  [256]counter // order-0 bits
+	lw     [8 * 16][nIn]int32
 
 	hist  uint64 // last 8 bytes
 	norm  uint32 // hash with digit runs folded
@@ -127,6 +129,7 @@ type small struct {
 	mlen  [2]uint32
 	miss  [2]uint32 // hit history bits, 1 = miss
 	first int       // where the previous frame started
+	tk    tokens
 }
 
 type htUndo struct {
@@ -186,6 +189,8 @@ func New() *Model {
 			}
 		}
 	}
+	m.tk.init()
+	m.useTok = cInit
 	for i := range m.end {
 		m.end[i] = cInit
 	}
@@ -512,29 +517,81 @@ func (m *Model) endBit(line, bit int) int {
 	return bit
 }
 
+// token looks for a timestamp or id at raw[i], which must start a word.
+func (m *Model) token(raw []byte, i int) (kind int, v int64, f int, e id, n int) {
+	c := raw[i]
+	if hexv(c) < 0 {
+		return
+	}
+	if i > 0 {
+		if p := classT[raw[i-1]]; p >= 1 && p <= 3 {
+			return
+		}
+	}
+	if dig(c) && len(raw)-i >= 10 {
+		if v, f, n = parseTime(raw[i:], m.tk.clock); n > 0 {
+			return markTime, v, f, e, n
+		}
+	}
+	if e, v, n = parseID(raw[i:], m.tk.clock); n > 0 {
+		if n == 8 {
+			return markTime, v, fmtHex8, e, n
+		}
+		return markID, 0, 0, e, n
+	}
+	return
+}
+
 // raw is newline-terminated lines.
 func (m *Model) encodeBody(raw []byte) {
 	line := 0
-	for i, c := range raw {
+	tok := bytes.IndexByte(raw, markTime) < 0 && bytes.IndexByte(raw, markID) < 0
+	m.bit(b2i(tok), &m.useTok, 250)
+	for i := 0; i < len(raw); {
+		c := raw[i]
+		if tok {
+			if kind, v, f, e, n := m.token(raw, i); kind != 0 {
+				m.code(byte(kind))
+				if kind == markTime {
+					m.stamp(v, f)
+				} else {
+					m.idTok(&e)
+				}
+				i += n
+				continue
+			}
+		}
+		i++
 		m.code(c)
 		if c == '\n' {
-			m.endBit(line, b2i(i == len(raw)-1))
+			m.endBit(line, b2i(i == len(raw)))
 			line++
 		}
 	}
 }
 
 func (m *Model) decodeBody(limit int) error {
-	line, start := 0, len(m.hbuf)
+	line := 0
+	m.out = m.out[:0]
+	tok := m.bit(0, &m.useTok, 250) != 0
 	for {
 		c := m.code(0)
-		if c == '\n' {
-			if m.endBit(line, 0) != 0 {
-				return nil
+		switch {
+		case tok && c == markTime:
+			v, f := m.stamp(0, 0)
+			m.out = appendTime(m.out, v, f)
+		case tok && c == markID:
+			m.out = appendID(m.out, m.idTok(nil))
+		default:
+			m.out = append(m.out, c)
+			if c == '\n' {
+				if m.endBit(line, 0) != 0 {
+					return nil
+				}
+				line++
 			}
-			line++
 		}
-		if len(m.hbuf)-start >= limit {
+		if len(m.out) >= limit {
 			return errSize
 		}
 		if m.c.Overrun() > 16 {
@@ -543,13 +600,25 @@ func (m *Model) decodeBody(limit int) error {
 	}
 }
 
+// prime shows the model text without coding it, then points it at the start
+// of a frame.
 func (m *Model) prime(p []byte) {
-	for _, c := range p {
-		m.push(c)
+	m.tk.fresh = true
+	m.tk.prev = 0
+	for i := 0; i < len(p); {
+		if kind, _, _, e, n := m.token(p, i); kind == markID {
+			m.push(markID)
+			m.touch(m.addID(e))
+			i += n
+			continue
+		}
+		m.push(p[i])
+		i++
 	}
 	if len(p) > 0 {
 		m.push('\n')
 	}
+	m.tk.prev = 0
 	m.hist, m.norm, m.field, m.tok, m.pos, m.run, m.class = '\n', 0, 0, 0, 0, false, 12
 	m.ptr = [2]int{m.first, 0}
 	m.mlen, m.miss = [2]uint32{8, 0}, [2]uint32{}
@@ -593,13 +662,12 @@ func (m *Model) Decode(src, prime []byte) ([]byte, error) {
 	want := uint32(src[0]) | uint32(src[1])<<8 | uint32(src[2])<<16
 	m.begin()
 	m.prime(prime)
-	start := len(m.hbuf)
 	m.c.Decode(src[crcLen:])
 	if err := m.decodeBody(MaxRaw); err != nil {
 		m.rollback()
 		return nil, err
 	}
-	raw := m.hbuf[start:]
+	raw := m.out
 	if sum(raw) != want {
 		m.rollback()
 		return nil, ErrCorrupt
