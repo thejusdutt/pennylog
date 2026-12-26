@@ -26,3 +26,25 @@ go-test-json and loghub (16 system logs).
 | run flags | 9.57 | 17.96 | 9.63 | 9.96 | 5.11 | 17.84 | kept: 13 to 31% less CPU |
 | high-nibble flag | 9.72 | 18.50 | 9.82 | 10.00 | 5.32 | 18.05 | net loss, left on the branch as the last commit |
 
+## Part 2: readable events
+
+Saved bytes / events in %. Gate: valid JSON or an untouched line, every line
+readable in order, every WARN on its own, exact dropped counts, never larger.
+
+| mode | lambda-api (syn) | payload (syn) | container (syn) | go test (real) | OpenStack JSON | verdict |
+|---|---|---|---|---|---|---|
+| Group | 41.1 / 82.8 | 4.9 / 49.4 | 47.8 / 74.2 | 40.1 / 81.4 | 20.0 / 39.2 | default |
+| `before` as text lines | 50.2 / same | -6.8 / same | 53.4 / same | 43.6 / same | not run | rejected: no typed queries |
+| ms times | 43.3 / 82.8 | 5.4 / 49.4 | 49.3 / 74.2 | 43.2 / 81.4 | 20.0 / 39.2 | option |
+| collapse | 41.1 / 82.8 | 4.9 / 49.4 | 47.8 / 74.2 | 40.1 / 81.4 | 20.0 / 39.2 | option, no gain on any log here |
+| values to 1 KB | 41.1 / 82.8 | 26.9 / 49.4 | 47.8 / 74.2 | 40.1 / 81.4 | 20.0 / 39.2 | option |
+| Quiet, 1 in 100 kept | 75.9 / 82.8 | 81.4 / 49.4 | 67.3 / 74.2 | 65.1 / 81.4 (analyze, no sampling) | not run | option |
+
+- The text-line shape was measured with 200 KB events everywhere, so its go
+  test figure compares with 39.2% for objects, not 40.1%.
+- CPU: 1.5 to 3.5 us per line for grouping on a 2.3 GHz Xeon, about 0.1 points
+  of the CloudWatch price. Encoding the original lines is not included.
+- Plain text (16 loghub samples) and HDFS (one line per block id) save nothing.
+- Why bytes stop here: what is left in a group is messages, field names and
+  values. Fewer bytes than that means dropping something, which is what Quiet
+  and the levers do.

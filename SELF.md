@@ -80,3 +80,40 @@ Codec work, without written predictions, so nothing here can be scored.
 - Took: 1 min (predicted 6)
 - Bugs: 2, both found by the new tests before any use
 - Method: Rule 8 kept: 6 bugs in two rounds that every earlier check had missed
+
+## Review of the process after round 6
+
+| round | predicted | actual | bugs found | by what |
+|---|---|---|---|---|
+| 1 | 43% bytes, 80% events, Quiet 75% | 41.1, 82.8, 75.9 | 5 | rereading before the first run |
+| 2 | gate misses 2, 3 library bugs | 0 missed, 1 bug | 1 | fuzzer |
+| 3 | text lines 14% better | 9 points better on one log, 12 worse on another | 0 | |
+| 4 | 2 bugs | 0 found | 0 (2 were there, see round 6) | |
+| 5 | 3 of 4 suspicions | 4 of 4 | 4 | one test per lifecycle state |
+| 6 | 2 of 6 states | 2 of 6 | 2 | one test per lifecycle state |
+
+**Helped.** One test per lifecycle state (rule 8): 6 bugs in 2 rounds, all in
+code that had passed the lab, the race detector, the fuzzer and, for Lambda, a
+run on the real runtime. Rereading with fixed questions (rule 7): 5 bugs before
+anything ran. The fuzzer: 1 bug in a second.
+
+**Did not show anything.** Gate mutation tests found no hole. They stay,
+because a pass now means something, but they improved no number.
+
+**Reverted.** Predicting durations. Rounds 1 to 4 started the clock after most
+of the code was written, so the logged minutes are wrong, and no decision ever
+used them. The clock in `round.sh` stays, the prediction is gone from the
+rules.
+
+**Measuring the wrong thing.** Rounds 1 to 4 were scored on bytes saved. The
+six worst bugs were about lines lost or stuck, which no byte count shows.
+Round 4 was recorded as bug-free and was not. "Bugs found" is only as good as
+the search, so a round now counts as done when its lifecycle list is tested.
+
+**The largest loss** was still the codec: about 13 minutes of work out of 34 and
+all of its code. No rule about testing would have saved it; one question to the
+user would have.
+
+**How far to trust this.** Six rounds, one project, one author judging its own
+work. Round 5 looked for bugs where bugs were likely, so the count says as much
+about the code as about the rule. No comparison without the rules exists.

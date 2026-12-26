@@ -10,7 +10,7 @@ that does not help is removed; see `SELF.md`.
    slow path and the size table alone did not say why.
 3. **Test every table size, index and bit width at its maximum value.**
    Target: a 128-entry index coded in 7 bits.
-4. **Predict a number and a duration before a round; record the miss.**
+4. **Predict a number, with its unit, before a round; record the miss.**
 5. **`./check.sh` passes before every commit.** Vet, race tests and the lab
    gate run side by side.
 6. **A gate gets mutation tests before its pass is believed.** Each promise is
@@ -23,6 +23,6 @@ that does not help is removed; see `SELF.md`.
    frozen, killed) and write one test per state before calling it done.**
    Target: the four Lambda bugs of round 5, which passed the lab, the fuzzer,
    the race detector and a run against the real runtime.
-9. **Start the round clock before writing code, not after.**
-   Target: rounds 1 to 4 logged 0 to 3 minutes because the writing was not
-   counted.
+
+Not yet proven: rules 2 and 3 come from the abandoned codec and have had no
+occasion since. Removed: predicting how long a round takes (see `SELF.md`).
