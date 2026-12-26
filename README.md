@@ -76,7 +76,7 @@ go install github.com/thejusdutt/pennylog/cmd/pennylog@latest
 pennylog run -by request_id -- node server.js
 ```
 
-This groups the JSON lines on stdout by that field.
+This groups the JSON lines on stdout by that field. Linux and macOS only.
 
 ## How to read an event
 
