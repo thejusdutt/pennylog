@@ -160,10 +160,13 @@ type Request struct {
 type ctxKey struct{}
 
 // Request starts a request and returns a context that carries it. id decides
-// which requests KeepOneIn keeps; it may be empty.
+// which requests KeepOneIn keeps; it may be empty. Unless Options.Attrs is
+// set, slog lines of the request get it as "request_id".
 func (w *Writer) Request(ctx context.Context, id string) (context.Context, *Request) {
 	r := &Request{w: w, id: id, start: time.Now()}
-	if w.o.Attrs != nil {
+	if w.o.Attrs == nil && id != "" {
+		r.attrs = encodeAttrs([]slog.Attr{slog.String("request_id", id)})
+	} else if w.o.Attrs != nil {
 		r.attrs = encodeAttrs(w.o.Attrs(ctx))
 		if id == "" && len(r.attrs) > 0 {
 			r.id = string(r.attrs[0].val)

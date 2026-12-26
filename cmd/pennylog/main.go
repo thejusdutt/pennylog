@@ -1,0 +1,127 @@
+// Command pennylog estimates what the library saves on a real log file and
+// groups the output of programs written in any language.
+package main
+
+import (
+	"bufio"
+	"errors"
+	"flag"
+	"fmt"
+	"io"
+	"os"
+	"os/exec"
+	"os/signal"
+	"strings"
+	"syscall"
+
+	"pennylog"
+)
+
+const usage = `usage:
+  pennylog analyze [-by keys] [-gb n] [-top n] [file]
+      Rank the messages of a JSON or text log by bytes and estimate the
+      saving of each mode. Reads stdin without a file.
+  pennylog run [-by keys] [-ms] [-max n] -- command [args]
+      Run a command and group its JSON log lines by request id. Lines without
+      an id, text lines, WARN and above, and stderr pass through unchanged.
+`
+
+const defaultBy = "request_id,requestId,req_id,trace_id,traceId,dd.trace_id,correlation_id"
+
+func main() {
+	if len(os.Args) < 2 {
+		fmt.Fprint(os.Stderr, usage)
+		os.Exit(2)
+	}
+	var err error
+	code := 0
+	switch os.Args[1] {
+	case "analyze":
+		err = analyzeCmd(os.Args[2:])
+	case "run":
+		code, err = runCmd(os.Args[2:], os.Stdout)
+	default:
+		fmt.Fprint(os.Stderr, usage)
+		os.Exit(2)
+	}
+	if err != nil {
+		fmt.Fprintln(os.Stderr, "pennylog:", err)
+		if code == 0 {
+			code = 1
+		}
+	}
+	os.Exit(code)
+}
+
+func analyzeCmd(args []string) error {
+	fs := flag.NewFlagSet("analyze", flag.ExitOnError)
+	by := fs.String("by", defaultBy, "fields that identify a request, first match wins")
+	gb := fs.Float64("gb", 0, "GB of logs per month, to print dollars")
+	top := fs.Int("top", 15, "how many messages to list")
+	fs.Parse(args)
+	var in io.Reader = os.Stdin
+	if fs.NArg() > 0 {
+		f, err := os.Open(fs.Arg(0))
+		if err != nil {
+			return err
+		}
+		defer f.Close()
+		in = f
+	}
+	r, err := analyze(in, strings.Split(*by, ","))
+	if err != nil {
+		return err
+	}
+	r.print(os.Stdout, *top, *gb)
+	return nil
+}
+
+func runCmd(args []string, out io.Writer) (int, error) {
+	fs := flag.NewFlagSet("run", flag.ExitOnError)
+	by := fs.String("by", defaultBy, "fields that identify a request, first match wins")
+	ms := fs.Bool("ms", false, "cut timestamps to milliseconds")
+	maxv := fs.Int("max", 0, "cut field values to about this many bytes")
+	fs.Parse(args)
+	if fs.NArg() == 0 {
+		return 2, errors.New("run: no command")
+	}
+	o := &pennylog.Options{GroupBy: strings.Split(*by, ","), MaxValue: *maxv}
+	if *ms {
+		o.TimeDigits = 3
+	}
+	w := pennylog.New(out, o)
+	cmd := exec.Command(fs.Arg(0), fs.Args()[1:]...)
+	cmd.Stdin, cmd.Stderr = os.Stdin, os.Stderr
+	p, err := cmd.StdoutPipe()
+	if err != nil {
+		return 1, err
+	}
+	// As a container's main process this must pass signals on and stay until
+	// the child is gone, or the last lines are lost.
+	sig := make(chan os.Signal, 8)
+	signal.Notify(sig, syscall.SIGTERM, syscall.SIGINT, syscall.SIGHUP, syscall.SIGQUIT, syscall.SIGUSR1, syscall.SIGUSR2)
+	if err := cmd.Start(); err != nil {
+		return 127, err
+	}
+	go func() {
+		for s := range sig {
+			cmd.Process.Signal(s)
+		}
+	}()
+	_, cerr := io.Copy(w, bufio.NewReaderSize(p, 64<<10))
+	err = cmd.Wait()
+	if e := w.Close(); cerr == nil {
+		cerr = e
+	}
+	var ee *exec.ExitError
+	if errors.As(err, &ee) {
+		if ws, ok := ee.Sys().(syscall.WaitStatus); ok && ws.Signaled() {
+			return 128 + int(ws.Signal()), cerr
+		}
+		return ee.ExitCode(), cerr
+	}
+	if err == nil {
+		err = cerr
+	}
+	return 0, err
+}

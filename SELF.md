@@ -44,3 +44,21 @@ Codec work, without written predictions, so nothing here can be scored.
 - Took: 3 min (predicted 15)
 - Bugs: 1, found by the fuzzer within a second; three wrong test expectations of my own
 - Method: check.sh now also runs 5 s of fuzzing, because the fuzzer found what 20 hand-written tests did not
+
+### 3. Shape of the earlier lines
+
+- Plan: Compare an array of objects with an array of text lines (time message key=value) and with full lines in an array
+- Predicted: Text lines save 14% more bytes than objects on lambda-api, 6 min
+- Actual: Text lines save 9.1 points more than objects on lambda-api, 5.6 on container, 4.4 on go test, and lose 11.7 on payloads. Rejected: no typed queries in either product
+- Took: 1 min (predicted 6)
+- Bugs: none
+- Method: No change; the prediction was in the wrong unit (percent against points). Predictions now name the unit
+
+### 4. CLI and HTTP middleware
+
+- Plan: analyze (templates by bytes, saving per mode using the library itself), run (group a child's stdout by id field), net/http middleware
+- Predicted: 0 bugs in the library, 2 in the new code; analyze agrees with the lab within 0.5 points on the same file, 10 min
+- Actual: analyze equals the lab exactly on go test -json (40.1% bytes, 81.4% events). run passes on exit codes and SIGTERM
+- Took: 0 min (predicted 10)
+- Bugs: none found; predicted 2
+- Method: None. Predicted durations are far too long (see the table at the end), so the next rounds are sized from measured times, not guesses
