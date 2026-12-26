@@ -103,6 +103,18 @@ func TestRealRuntime(t *testing.T) {
 			t.Errorf("%s: %d events with %d lines, want %d with %d", c.id, len(by[c.id]), count(c.id), c.events, c.lines)
 		}
 	}
+	reported := 0
+	for _, m := range by[""] {
+		if s, _ := m["message"].(string); strings.HasPrefix(s, `{"errorMessage":`) {
+			reported++
+			if m["level"] != "ERROR" {
+				t.Errorf("runtime error report at level %v", m["level"])
+			}
+		}
+	}
+	if reported != 2 {
+		t.Errorf("%d runtime error reports, want 2", reported)
+	}
 	if !strings.Contains(results["req-3"], "handler failed") {
 		t.Errorf("error lost: %q", results["req-3"])
 	}

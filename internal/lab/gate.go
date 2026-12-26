@@ -9,7 +9,7 @@ import (
 	"strings"
 	"time"
 
-	"pennylog"
+	"github.com/thejusdutt/pennylog"
 )
 
 // The gate reads events the way a person or a log product would: with a

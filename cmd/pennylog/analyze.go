@@ -10,7 +10,7 @@ import (
 	"sort"
 	"strings"
 
-	"pennylog"
+	"github.com/thejusdutt/pennylog"
 )
 
 type template struct {

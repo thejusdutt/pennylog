@@ -1,9 +1,28 @@
-# pennylog
+# pennylog: cut AWS CloudWatch Logs and Datadog costs in Go
 
-A Go library that cuts the cost of logs in CloudWatch and Datadog. It sends
-fewer events and fewer bytes, and everything it writes is plain JSON you can
-read in the console. No agent, no decoder, no extra infrastructure, standard
-library only.
+[![ci](https://github.com/thejusdutt/pennylog/actions/workflows/ci.yml/badge.svg)](https://github.com/thejusdutt/pennylog/actions/workflows/ci.yml)
+[![Go Reference](https://pkg.go.dev/badge/github.com/thejusdutt/pennylog.svg)](https://pkg.go.dev/github.com/thejusdutt/pennylog)
+
+pennylog is a Go `slog` handler and AWS Lambda wrapper that lowers the bill for
+CloudWatch Logs and Datadog. It groups the log lines of each request into one
+structured JSON event, so you send fewer events and fewer bytes. On real
+`go test -json` logs that is 40% fewer bytes and 81% fewer events, with no line
+dropped.
+
+- Plain JSON you can read in the CloudWatch console, Logs Insights and Datadog.
+  No decoder, no agent, no extra infrastructure.
+- WARN and ERROR lines go out at once, unchanged, so alarms on them keep
+  working.
+- Works with `log/slog`, zap, zerolog, `net/http`, containers, and programs in
+  other languages through a small CLI.
+- Standard library only.
+
+Plain-text logs and services that log one line per request gain nothing; see
+[Measured savings](#measured-savings).
+
+```sh
+go get github.com/thejusdutt/pennylog
+```
 
 The lines of one request become one event:
 
@@ -16,18 +35,12 @@ The lines of one request become one event:
 
 (Line breaks added here; the event is one line.)
 
-## Quick start
+## Quick start: Go on AWS Lambda
 
 ```go
 w := pennylog.New(os.Stdout, nil)
 slog.SetDefault(slog.New(w.Handler(nil)))
 lambda.Start(pennylog.Lambda(w, handle))
-```
-
-The module is not published. Unzip it and point your `go.mod` at the folder:
-
-```sh
-go mod edit -require pennylog@v0.0.0 -replace pennylog=/path/to/pennylog
 ```
 
 To put the request id on every line:
@@ -39,15 +52,31 @@ w := pennylog.New(os.Stdout, &pennylog.Options{Attrs: func(ctx context.Context) 
 }})
 ```
 
-HTTP server: `http.ListenAndServe(addr, httplog.Handler(w, mux))`, and log with
-`slog.InfoContext(r.Context(), ...)`. Call `w.Close()` on shutdown.
+### HTTP server or container
 
-zap, zerolog and others: give them `w` as the output. In Lambda their lines
-join the running invocation. Elsewhere set `GroupBy: []string{"request_id"}`,
-or give a per-request logger the `*Request` from `w.Request(ctx, id)`.
+```go
+w := pennylog.New(os.Stdout, nil)
+defer w.Close()
+slog.SetDefault(slog.New(w.Handler(nil)))
+http.ListenAndServe(":8080", httplog.Handler(w, mux)) // pennylog/httplog
+```
 
-Any other language: `pennylog run -by request_id -- node server.js` groups the
-JSON lines on stdout by that field.
+Log with `slog.InfoContext(r.Context(), ...)`.
+
+### zap, zerolog and other Go loggers
+
+Give them `w` as the output. In Lambda their lines join the running invocation.
+Elsewhere set `GroupBy: []string{"request_id"}`, or give a per-request logger
+the `*Request` from `w.Request(ctx, id)`.
+
+### Node.js, Python, Java or anything else
+
+```sh
+go install github.com/thejusdutt/pennylog/cmd/pennylog@latest
+pennylog run -by request_id -- node server.js
+```
+
+This groups the JSON lines on stdout by that field.
 
 ## How to read an event
 
@@ -67,7 +96,7 @@ JSON lines on stdout by that field.
   (`before`, `t`, `repeat`, `dropped`, `request_ms`).
 - If a group would be larger than its lines, the lines are written instead.
 
-## Modes and levers
+## Modes and options
 
 | option | what is lost |
 |---|---|
@@ -125,7 +154,7 @@ pennylog analyze -gb 500 sample.log
 
 The numbers do not include Lambda's own START, END and REPORT lines.
 
-## Searching
+## Searching in Logs Insights and Datadog
 
 None of these queries has been run against a real account.
 
@@ -183,12 +212,12 @@ product can compare numbers in them, so they are not offered.
   events. `MaxBytes` is 200 KB in Lambda and 15 KB elsewhere, because
   containerd and Docker split lines at 16 KB (from general knowledge, not
   tested here).
-- `slog.SetDefault` also redirects the standard `log` package. aws-lambda-go
-  reports handler errors through it, so they appear at INFO. That is slog's
-  doing with or without this library. Log your errors yourself.
+- `slog.SetDefault` also redirects the standard `log` package, at INFO.
+  aws-lambda-go reports handler errors that way; pennylog raises those to
+  ERROR. Other `log.Print` calls stay at INFO.
 - `run` cannot offer `Quiet`: it does not know when a request ends.
 
-## Settings that help without this library
+## Other ways to reduce CloudWatch Logs costs
 
 - Retention: the default is forever. Storage is $0.03/GB-month.
 - Lambda JSON log format with system log level WARN removes the START, END and
@@ -208,13 +237,35 @@ the AWS and Datadog sites. AWS prices are from an earlier check. Query and
 field limits are from search excerpts of the linked pages, Datadog prices from
 third-party articles. Check them before you budget.
 
+## Questions
+
+**Why are CloudWatch Logs so expensive?** Ingestion is billed per uncompressed
+byte, $0.50/GB in us-east-1, and structured logs repeat the same field names,
+timestamps and request ids on every line. Grouping sends the shared parts once.
+
+**Does it sample or drop logs?** Not by default. `Quiet` does, for successful
+requests only, and says how many lines it left out.
+
+**Do my metric filters and alarms still work?** Those on WARN and ERROR lines
+do. Those on INFO lines work only if the line is the last one of its request.
+
+**Can I use it with the Datadog Forwarder or Agent?** It writes ordinary JSON
+lines to stdout, so it should pass through both. That has not been tested.
+
+**How much will I save?** Run `pennylog analyze` on a sample of your own logs.
+
 ## Development
 
 `./check.sh` runs vet, race tests, five seconds of fuzzing, the real
 aws-lambda-go runtime against a fake Runtime API, and the lab gate.
 `go run ./internal/lab/cmd/lab -p 1 -reps 5` prints the table above; add
 `-loghub <checkout of github.com/logpai/loghub>` for the system logs.
-[ROUNDS.md](ROUNDS.md) has the measurements, [METHOD.md](METHOD.md) and
-[SELF.md](SELF.md) how the work was done.
+[docs/rounds.md](docs/rounds.md) has the measurements,
+[docs/method.md](docs/method.md) and [docs/self.md](docs/self.md) how the work
+was done.
 
 Tested against local fakes only, never on a real AWS or Datadog account.
+
+## License
+
+[MIT](LICENSE)

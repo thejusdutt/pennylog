@@ -8,7 +8,7 @@ import (
 	"io"
 	"time"
 
-	"pennylog"
+	"github.com/thejusdutt/pennylog"
 )
 
 // Prices in dollars, us-east-1.

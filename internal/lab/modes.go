@@ -1,6 +1,6 @@
 package lab
 
-import "pennylog"
+import "github.com/thejusdutt/pennylog"
 
 // Modes are the configurations the lab reports.
 func Modes() []*Mode {

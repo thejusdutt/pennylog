@@ -1,6 +1,7 @@
-// Package pennylog sends fewer bytes and fewer events to CloudWatch Logs,
-// Datadog and anything else that bills by either, while every line it writes
-// stays plain JSON that can be read where it lands.
+// Package pennylog reduces AWS CloudWatch Logs and Datadog costs. It is a
+// log/slog handler, an io.Writer for other loggers and an AWS Lambda wrapper
+// that sends fewer bytes and fewer events, while every line it writes stays
+// plain JSON that can be read where it lands.
 //
 // Lines below WARN that belong to one request or Lambda invocation become one
 // event: the last line as usual, with the earlier ones in a "before" array.

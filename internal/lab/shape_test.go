@@ -7,7 +7,7 @@ import (
 	"strings"
 	"testing"
 
-	"pennylog"
+	"github.com/thejusdutt/pennylog"
 )
 
 // TestShapes prices the "before" array as text lines (time, message,

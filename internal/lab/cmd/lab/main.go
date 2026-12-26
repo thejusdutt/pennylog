@@ -9,7 +9,7 @@ import (
 	"strings"
 	"sync"
 
-	"pennylog/internal/lab"
+	"github.com/thejusdutt/pennylog/internal/lab"
 )
 
 func main() {

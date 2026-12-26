@@ -4,7 +4,7 @@ import (
 	"bytes"
 	"testing"
 
-	"pennylog"
+	"github.com/thejusdutt/pennylog"
 )
 
 // Each mutation breaks one promise. The gate must object to every one.

@@ -137,6 +137,11 @@ func (h *handler) Handle(ctx context.Context, rec slog.Record) error {
 		r = h.w.single()
 		h.w.mu.Unlock()
 	}
+	if rec.Level < slog.LevelError && strings.HasPrefix(rec.Message, `{"errorMessage":`) {
+		// aws-lambda-go reports handler errors and panics through the log
+		// package, which slog.SetDefault turns into INFO records.
+		rec.Level = slog.LevelError
+	}
 	s := h.pool.Get().(*sink)
 	s.r, s.level = r, rec.Level
 	err := s.h.Handle(ctx, rec)

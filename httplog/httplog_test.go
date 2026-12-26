@@ -8,7 +8,7 @@ import (
 	"strings"
 	"testing"
 
-	"pennylog"
+	"github.com/thejusdutt/pennylog"
 )
 
 func TestHandler(t *testing.T) {

@@ -10,7 +10,7 @@ import (
 	"github.com/aws/aws-lambda-go/lambda"
 	"github.com/aws/aws-lambda-go/lambdacontext"
 
-	"pennylog"
+	"github.com/thejusdutt/pennylog"
 )
 
 func handle(ctx context.Context, in struct{ Case string }) (string, error) {

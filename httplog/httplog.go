@@ -8,7 +8,7 @@ import (
 	"errors"
 	"net/http"
 
-	"pennylog"
+	"github.com/thejusdutt/pennylog"
 )
 
 var errStatus = errors.New("server error")

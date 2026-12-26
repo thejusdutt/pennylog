@@ -1,7 +1,7 @@
 # Method
 
 Working rules for this project. Each one names the failure it targets. A rule
-that does not help is removed; see `SELF.md`.
+that does not help is removed; see [self.md](self.md).
 
 1. **Ask who reads the output, and with what tool, before choosing a format.**
    Target: the packed design, thrown away after a full codec.
@@ -25,4 +25,4 @@ that does not help is removed; see `SELF.md`.
    the race detector and a run against the real runtime.
 
 Not yet proven: rules 2 and 3 come from the abandoned codec and have had no
-occasion since. Removed: predicting how long a round takes (see `SELF.md`).
+occasion since. Removed: predicting how long a round takes (see [self.md](self.md)).

@@ -14,7 +14,7 @@ import (
 	"syscall"
 	"time"
 
-	"pennylog"
+	"github.com/thejusdutt/pennylog"
 )
 
 const usage = `usage:
